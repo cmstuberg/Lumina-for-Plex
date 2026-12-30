@@ -5,6 +5,7 @@
 #import "LMDetailView.h"
 #import "LMTogether.h"
 #import "LMNotice.h"
+#import "LMDesk.h"
 #import <Sparkle/Sparkle.h>
 #import "LMPlayer.h"
 #import "LMSidebar.h"
@@ -117,6 +118,20 @@ static NSDictionary *line(NSString *text, double size, BOOL bold, BOOL dim)
             [NSNumber numberWithBool:bold], @"bold", [NSNumber numberWithBool:dim], @"dim", nil];
 }
 
+@interface LMAppController (Arrange)
+- (id)choicePage;
+- (void)showMore;
+- (void)updateSidebar;
+- (NSArray *)arrangedRows:(NSArray *)rows dropHidden:(BOOL)drop;
+- (void)arrangeDone;
+- (void)arrangeBack;
+- (void)libArrBack;
+- (void)libArrStart;
+- (void)arrangeStart;
+- (NSDictionary *)itemForLibrary:(LMEntry *)lib;
+- (NSArray *)pinnedIds;
+@end
+
 @interface LMAppController (Together)
 - (void)createTogether;
 - (void)showTogetherRooms;
@@ -202,7 +217,7 @@ static BOOL windowed(void)
     [window makeFirstResponder:screen];
     [NSApp activateIgnoringOtherApps:YES];
     splashShown = [NSDate timeIntervalSinceReferenceDate];
-    NSLog(@"Lumina %@: screen %.0fx%.0f, splash %s", v, f.size.width, f.size.height, img ? "shown" : "MISSING");
+    NSLog(@"Lumina %@: screen %.0fx%.0f, splash %s, skin %s", v, f.size.width, f.size.height, img ? "shown" : "MISSING", LMSkinIsDesktop() ? "Desktop" : "HTPC");
 
     /* after the splash has drawn: reading the Keychain can bring up "allow Lumina to use
        this item?" (an unsigned app after an update), which waits on this thread */
@@ -287,6 +302,149 @@ static BOOL windowed(void)
     [library loadHomeFor:self selector:@selector(gotHome:)];
 }
 
+/* ---- Arrange Home: the user's order of the shelves, and shelves they hid (user, 2026-12-29) ---- */
+
+static NSString *shelfKey(LMRow *r) { return [NSString stringWithFormat:@"%@|%@", [r identifier], [r title]]; }
+
+/* the rows in the saved order (rows not in it keep their place after the others), the Libraries
+   row last; hidden shelves dropped when asked */
+- (NSArray *)arrangedRows:(NSArray *)rows dropHidden:(BOOL)drop
+{
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    NSArray *order = [d arrayForKey:@"LMHomeOrder"], *hidden = [d arrayForKey:@"LMHomeHidden"];
+    NSMutableArray *movable = [NSMutableArray array], *fixed = [NSMutableArray array], *out = [NSMutableArray array];
+    NSEnumerator *e = [rows objectEnumerator];
+    LMRow *r;
+    int i;
+    while ((r = [e nextObject]))
+        [[[r identifier] isEqual:@"lumina.libraries"] ? fixed : movable addObject:r];
+    for (i = 0; i < (int)[order count]; i++) {
+        NSEnumerator *me = [[[movable copy] autorelease] objectEnumerator];
+        while ((r = [me nextObject]))
+            if ([shelfKey(r) isEqual:[order objectAtIndex:i]]) {
+                [out addObject:r];
+                [movable removeObject:r];
+            }
+    }
+    [out addObjectsFromArray:movable];
+    if (drop && [hidden count]) {
+        for (i = (int)[out count] - 1; i >= 0; i--)
+            if ([hidden containsObject:shelfKey([out objectAtIndex:i])])
+                [out removeObjectAtIndex:i];
+    }
+    [out addObjectsFromArray:fixed];
+    return out;
+}
+
+- (void)arrangeSave
+{
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    [d setObject:[NSArray arrayWithArray:arrKeys] forKey:@"LMHomeOrder"];
+    [d setObject:[arrHidden allObjects] forKey:@"LMHomeHidden"];
+    [d synchronize];
+    [homeView setRows:[self arrangedRows:homeFull dropHidden:YES]];
+}
+
+- (void)arrangeShowList:(int)focus
+{
+    NSMutableArray *labels = [NSMutableArray array];
+    int i;
+    for (i = 0; i < (int)[arrKeys count]; i++) {
+        NSString *k = [arrKeys objectAtIndex:i];
+        [labels addObject:[arrHidden containsObject:k] ? [NSString stringWithFormat:@"%@  (hidden)", [arrTitles objectForKey:k]] : [arrTitles objectForKey:k]];
+    }
+    [labels addObject:@"Reset to the server's order and show all"];
+    [labels addObject:@"Done"];
+    [[self choicePage] showTitle:@"Arrange Home" subtitle:@"Choose a shelf to move it up or down, or to hide it"
+                         choices:labels focus:focus target:self chose:@selector(arrangeChose:) cancelled:@selector(arrangeDone)];
+}
+
+- (void)arrangeStart
+{
+    NSEnumerator *e = [[self arrangedRows:homeFull dropHidden:NO] objectEnumerator];
+    NSArray *hid = [[NSUserDefaults standardUserDefaults] arrayForKey:@"LMHomeHidden"];
+    LMRow *r;
+    [arrKeys autorelease];
+    [arrTitles autorelease];
+    [arrHidden autorelease];
+    arrKeys = [[NSMutableArray alloc] init];
+    arrTitles = [[NSMutableDictionary alloc] init];
+    arrHidden = [[NSMutableSet alloc] initWithArray:hid ? hid : [NSArray array]];
+    while ((r = [e nextObject])) {
+        if ([[r identifier] isEqual:@"lumina.libraries"])
+            continue;
+        [arrKeys addObject:shelfKey(r)];
+        [arrTitles setObject:[r title] forKey:shelfKey(r)];
+    }
+    if (![arrKeys count]) {
+        [self showNoticeTitle:@"Arrange Home" text:@"Home's shelves haven't loaded yet"];
+        return;
+    }
+    [self arrangeShowList:0];
+}
+
+- (void)arrangeChose:(NSNumber *)n
+{
+    int i = [n intValue];
+    if (i < (int)[arrKeys count]) {
+        NSString *k = [arrKeys objectAtIndex:i];
+        [arrSel autorelease];
+        arrSel = [k retain];
+        [[self choicePage] showTitle:[arrTitles objectForKey:k] subtitle:nil
+                             choices:[NSArray arrayWithObjects:@"Move Up", @"Move Down", [arrHidden containsObject:k] ? @"Show" : @"Hide", @"Back", nil]
+                               focus:0 target:self chose:@selector(arrangeShelfChose:) cancelled:@selector(arrangeBack)];
+    } else if (i == (int)[arrKeys count]) {                      /* reset */
+        [arrHidden removeAllObjects];
+        [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"LMHomeOrder"];
+        [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"LMHomeHidden"];
+        [arrKeys removeAllObjects];
+        {
+            NSEnumerator *e = [homeFull objectEnumerator];
+            LMRow *r;
+            while ((r = [e nextObject]))
+                if (![[r identifier] isEqual:@"lumina.libraries"])
+                    [arrKeys addObject:shelfKey(r)];
+        }
+        [homeView setRows:[self arrangedRows:homeFull dropHidden:YES]];
+        [self arrangeShowList:0];
+    } else
+        [self arrangeDone];
+}
+
+- (void)arrangeBack { [self arrangeShowList:(int)[arrKeys indexOfObject:arrSel]]; }
+
+- (void)arrangeDone
+{
+    [choice setHidden:YES];
+    [window makeFirstResponder:front];
+}
+
+- (void)arrangeShelfChose:(NSNumber *)n
+{
+    int at = (int)[arrKeys indexOfObject:arrSel], i = [n intValue];
+    if (at == NSNotFound) {
+        [self arrangeDone];
+        return;
+    }
+    if (i == 0 && at > 0) {
+        [arrKeys exchangeObjectAtIndex:at withObjectAtIndex:at - 1];
+        at--;
+    } else if (i == 1 && at < (int)[arrKeys count] - 1) {
+        [arrKeys exchangeObjectAtIndex:at withObjectAtIndex:at + 1];
+        at++;
+    } else if (i == 2) {
+        if ([arrHidden containsObject:arrSel])
+            [arrHidden removeObject:arrSel];
+        else
+            [arrHidden addObject:arrSel];
+    }
+    [self arrangeSave];
+    if (i == 3)
+        [self arrangeShowList:at];
+    else
+        [self arrangeChose:[NSNumber numberWithInt:at]];              /* stay on the shelf: move it again */
+}
+
 - (void)gotHome:(NSArray *)rows
 {
     double wait = SPLASH_MIN - ([NSDate timeIntervalSinceReferenceDate] - splashShown);
@@ -294,8 +452,11 @@ static BOOL windowed(void)
         [self performSelector:@selector(gotHome:) withObject:rows afterDelay:wait];
         return;
     }
+    [homeFull autorelease];
+    homeFull = [rows retain];
+    rows = [self arrangedRows:rows dropHidden:YES];       /* the user's order, without shelves they hid */
     if (!homeView) {
-        homeView = [[LMHomeView alloc] initWithFrame:[[window contentView] bounds]];
+        homeView = [[LMSkinHomeClass() alloc] initWithFrame:[[window contentView] bounds]];
         [homeView setDelegate:self];
         [[window contentView] addSubview:homeView];
     }
@@ -323,7 +484,7 @@ static BOOL windowed(void)
     }
     if (!sidebar) {
         NSRect cb = [[window contentView] bounds];
-        sidebar = [[LMSidebar alloc] initWithFrame:NSMakeRect(0, 0, cb.size.height / 1080.0 * 440, cb.size.height)];
+        sidebar = [[LMSkinSidebarClass() alloc] initWithFrame:NSMakeRect(0, 0, cb.size.height / 1080.0 * 440, cb.size.height)];
         [sidebar setDelegate:self];
         [[window contentView] addSubview:sidebar positioned:NSWindowAbove relativeTo:nil];
         [sidebar setAccountName:@"Lumina"];
@@ -439,10 +600,10 @@ static NSDictionary *navItem(NSString *kind, NSString *title, NSString *icon)
 
 /* ---- the choice page (Options, More) ---- */
 
-- (LMChoiceView *)choicePage
+- (id)choicePage
 {
     if (!choice) {
-        choice = [[LMChoiceView alloc] initWithFrame:[[window contentView] bounds]];
+        choice = [[LMSkinChoiceClass() alloc] initWithFrame:[[window contentView] bounds]];
         [[window contentView] addSubview:choice positioned:NSWindowAbove relativeTo:nil];
     }
     return choice;
@@ -480,6 +641,88 @@ static NSDictionary *navItem(NSString *kind, NSString *title, NSString *icon)
     }
     [choiceFor release];
     choiceFor = nil;
+}
+
+/* ---- Arrange Libraries: the rail's order, from Settings (the Desktop rail has no Reorder) ---- */
+
+- (NSString *)libraryTitleForId:(NSString *)pid
+{
+    NSEnumerator *le = [libraryEntries objectEnumerator];
+    LMEntry *lib;
+    while ((lib = [le nextObject]))
+        if ([[LMSidebar idOf:[self itemForLibrary:lib]] isEqual:pid])
+            return [[lib server] owned] ? [lib title] : [NSString stringWithFormat:@"%@  (%@)", [lib title], [[lib server] name]];
+    return nil;
+}
+
+- (void)libArrShowList:(int)focus
+{
+    NSMutableArray *labels = [NSMutableArray array];
+    int i;
+    for (i = 0; i < (int)[arrKeys count]; i++)
+        [labels addObject:[self libraryTitleForId:[arrKeys objectAtIndex:i]]];
+    [labels addObject:@"Add or remove libraries (More)"];
+    [labels addObject:@"Done"];
+    [[self choicePage] showTitle:@"Arrange Libraries" subtitle:@"The order of the libraries down the side; choose one to move it"
+                         choices:labels focus:focus target:self chose:@selector(libArrChose:) cancelled:@selector(arrangeDone)];
+}
+
+- (void)libArrStart
+{
+    NSEnumerator *e = [[self pinnedIds] objectEnumerator];
+    NSString *pid;
+    [arrKeys autorelease];
+    arrKeys = [[NSMutableArray alloc] init];
+    while ((pid = [e nextObject]))
+        if ([self libraryTitleForId:pid])
+            [arrKeys addObject:pid];
+    [self libArrShowList:0];
+}
+
+- (void)libArrChose:(NSNumber *)n
+{
+    int i = [n intValue];
+    if (i < (int)[arrKeys count]) {
+        [arrSel autorelease];
+        arrSel = [[arrKeys objectAtIndex:i] retain];
+        [[self choicePage] showTitle:[self libraryTitleForId:arrSel] subtitle:nil
+                             choices:[NSArray arrayWithObjects:@"Move Up", @"Move Down", @"Remove from the side", @"Back", nil]
+                               focus:0 target:self chose:@selector(libArrShelfChose:) cancelled:@selector(libArrBack)];
+    } else if (i == (int)[arrKeys count]) {
+        [choice setHidden:YES];
+        [self showMore];
+    } else
+        [self arrangeDone];
+}
+
+- (void)libArrBack { [self libArrShowList:MAX(0, (int)[arrKeys indexOfObject:arrSel])]; }
+
+- (void)libArrShelfChose:(NSNumber *)n
+{
+    int at = (int)[arrKeys indexOfObject:arrSel], i = [n intValue];
+    if (at == NSNotFound) {
+        [self arrangeDone];
+        return;
+    }
+    if (i == 0 && at > 0) {
+        [arrKeys exchangeObjectAtIndex:at withObjectAtIndex:at - 1];
+        at--;
+    } else if (i == 1 && at < (int)[arrKeys count] - 1) {
+        [arrKeys exchangeObjectAtIndex:at withObjectAtIndex:at + 1];
+        at++;
+    } else if (i == 2) {
+        [arrKeys removeObjectAtIndex:at];
+        [[NSUserDefaults standardUserDefaults] setObject:[NSArray arrayWithArray:arrKeys] forKey:@"LMPinned"];
+        [self updateSidebar];
+        [self libArrShowList:MIN(at, MAX(0, (int)[arrKeys count] - 1))];
+        return;
+    }
+    [[NSUserDefaults standardUserDefaults] setObject:[NSArray arrayWithArray:arrKeys] forKey:@"LMPinned"];
+    [self updateSidebar];
+    if (i == 3)
+        [self libArrShowList:at];
+    else
+        [self libArrChose:[NSNumber numberWithInt:at]];
 }
 
 - (void)sidebarReordered:(NSArray *)items
@@ -582,7 +825,7 @@ static NSDictionary *navItem(NSString *kind, NSString *title, NSString *icon)
         [self showMore];
     } else if ([kind isEqual:@"search"]) {
         if (!searchView) {
-            searchView = [[LMSearchView alloc] initWithFrame:[[window contentView] bounds]];
+            searchView = [[LMSkinSearchClass() alloc] initWithFrame:[[window contentView] bounds]];
             [searchView setDelegate:self];
             [searchView setLibrary:library];
             [self addScreen:searchView];
@@ -590,6 +833,8 @@ static NSDictionary *navItem(NSString *kind, NSString *title, NSString *icon)
         [screens removeAllObjects];
         [self bringToFront:searchView];
         [searchView takeFocus];
+        if (LMSkinIsDesktop() && [sidebar respondsToSelector:@selector(beginSearch)])
+            [sidebar beginSearch];                       /* the top bar's box takes the typing */
     } else if ([kind isEqual:@"watchlist"] || [kind isEqual:@"discover"] || [kind isEqual:@"live"]) {
         [self showOnline:kind];
     } else if ([kind isEqual:@"power"]) {
@@ -616,6 +861,12 @@ static NSDictionary *navItem(NSString *kind, NSString *title, NSString *icon)
     [onlineView setHidden:v != onlineView];
     front = v;
     [window makeFirstResponder:v];
+    if (LMSkinIsDesktop() && [sidebar respondsToSelector:@selector(endSearch)]) {
+        if (v == searchView)
+            [sidebar resumeSearch:[searchView queryText]];     /* back from an item: the box shows the search again */
+        else
+            [sidebar endSearch];
+    }
     if (v == homeView)
         [sidebar setCurrent:@"home"];
     else if (v == searchView)
@@ -662,9 +913,9 @@ static NSDictionary *navItem(NSString *kind, NSString *title, NSString *icon)
         [[window contentView] addSubview:v];
 }
 
-- (LMGridView *)makeGrid
+- (id)makeGrid
 {
-    LMGridView *g = [[LMGridView alloc] initWithFrame:[[window contentView] bounds]];
+    id g = [[LMSkinGridClass() alloc] initWithFrame:[[window contentView] bounds]];
     [g setDelegate:self];
     [g setLibrary:library];
     [self addScreen:g];
@@ -674,7 +925,7 @@ static NSDictionary *navItem(NSString *kind, NSString *title, NSString *icon)
 - (void)openDetail:(LMEntry *)e
 {
     if (!detailView) {
-        detailView = [[LMDetailView alloc] initWithFrame:[[window contentView] bounds]];
+        detailView = [[LMSkinDetailClass() alloc] initWithFrame:[[window contentView] bounds]];
         [detailView setDelegate:self];
         [self addScreen:detailView];
     }
@@ -903,7 +1154,7 @@ static NSArray *settingRows(void)
             [NSArray arrayWithObjects:@"LMThemeMusic", @"Theme Music", [NSArray arrayWithObjects:@"On", @"Off", nil], nil],
             [NSArray arrayWithObjects:@"LMPassthrough", @"Surround Passthrough (alpha)", [NSArray arrayWithObjects:@"Off", @"On", nil], nil],
             [NSArray arrayWithObjects:@"LMMouseEnabled", @"Mouse in the Player", [NSArray arrayWithObjects:@"Off", @"On", nil], nil],
-            [NSArray arrayWithObjects:@"LMSkin", @"Skin", [NSArray array], nil],
+            [NSArray arrayWithObjects:@"LMSkin", @"Skin", [NSArray arrayWithObjects:@"HTPC", @"Desktop", nil], nil],
             [NSArray arrayWithObjects:@"LMClock", @"Clock", [NSArray arrayWithObjects:@"On", @"Off", nil], nil],
             [NSArray arrayWithObjects:@"LMTimeFormat", @"Time Format", [NSArray arrayWithObjects:@"12", @"24", nil], nil],
             [NSArray arrayWithObjects:@"LMShowEndTime", @"Show End Time for Video Playback", [NSArray arrayWithObjects:@"Off", @"On", nil], nil],
@@ -940,8 +1191,6 @@ static NSString *settingValue(NSArray *row)
         int sz = (int)[d integerForKey:@"LMSubtitleSize"];
         return LMSubtitleSizeName(sz > 0 ? sz : 100);
     }
-    if ([key isEqual:@"LMSkin"])
-        return @"HTPC (Desktop arrives later)";
     return LMPref(key, [vals objectAtIndex:0]);
 }
 
@@ -982,7 +1231,7 @@ static NSString *settingShown(NSArray *row)
 - (void)showSettings:(int)focus
 {
     if (!settingsView) {
-        settingsView = [[LMSettingsView alloc] initWithFrame:[[window contentView] bounds]];
+        settingsView = [[LMSkinSettingsClass() alloc] initWithFrame:[[window contentView] bounds]];
         [settingsView setDelegate:self];
         [[window contentView] addSubview:settingsView positioned:NSWindowAbove relativeTo:nil];
     }
@@ -1050,7 +1299,12 @@ static NSDictionary *category(NSString *title, NSArray *rows)
             [self settingRow:@"LMRewindResume" note:@"Go back a little when resuming, to pick up the thread."],
             [self settingRow:@"LMSkipIntro" note:nil], [self settingRow:@"LMSkipCredits" note:nil], nil]),
         category(@"Appearance", [NSArray arrayWithObjects:
-            infoRow(@"Theme", @"Dark"), [self settingRow:@"LMSkin" note:nil], nil]),
+            infoRow(@"Theme", @"Dark"),
+            [NSDictionary dictionaryWithObjectsAndKeys:@"Arrange Home", @"title", @"arrangehome", @"action",
+             @"Move Home's shelves up or down, or hide the ones you don't want.", @"note", nil],
+            [NSDictionary dictionaryWithObjectsAndKeys:@"Arrange Libraries", @"title", @"arrangelibs", @"action",
+             @"Change the order of the libraries down the side, or take one off.", @"note", nil],
+            [self settingRow:@"LMSkin" note:@"HTPC: for a TV, with a remote or keyboard. Desktop: for a Mac with a mouse, laid out like Plex Web. Lumina restarts to change it."], nil]),
         category(@"Audio", [NSArray arrayWithObjects:
             [self settingRow:@"LMVolumeBoost" note:@"Films and TV are mixed much quieter than music. This raises them to about the level of music; a limiter keeps loud moments from distorting. Lower it if it is too much."],
             [self settingRow:@"LMAudioBoost" note:@"5.1 shows mixed down to stereo by your server come out much quieter than stereo ones; this evens them out."],
@@ -1097,6 +1351,16 @@ static NSDictionary *category(NSString *title, NSArray *rows)
         [self showUserPicker];
         return;
     }
+    if ([[row objectForKey:@"action"] isEqual:@"arrangehome"]) {
+        [settingsView setHidden:YES];
+        [self arrangeStart];
+        return;
+    }
+    if ([[row objectForKey:@"action"] isEqual:@"arrangelibs"]) {
+        [settingsView setHidden:YES];
+        [self libArrStart];
+        return;
+    }
     if ([[row objectForKey:@"action"] isEqual:@"checkupdates"]) {
         [self checkForUpdatesWithUI];
         return;
@@ -1111,7 +1375,7 @@ static NSDictionary *category(NSString *title, NSArray *rows)
     for (i = 0; key && i < (int)[settingRows() count]; i++)
         if ([[[settingRows() objectAtIndex:i] objectAtIndex:0] isEqual:key])
             [self settingChosen:[NSNumber numberWithInt:i]];
-    if ([key isEqual:@"LMVisibility"])
+    if ([key isEqual:@"LMVisibility"] || [key isEqual:@"LMSkin"])
         [self performSelector:@selector(relaunch) withObject:nil afterDelay:0.4];
 }
 
@@ -1192,7 +1456,7 @@ static NSDictionary *category(NSString *title, NSArray *rows)
 - (void)showOnline:(NSString *)which
 {
     if (!onlineView) {
-        onlineView = [[LMHomeView alloc] initWithFrame:[[window contentView] bounds]];
+        onlineView = [[LMSkinHomeClass() alloc] initWithFrame:[[window contentView] bounds]];
         [onlineView setDelegate:self];
         [self addScreen:onlineView];
     }
@@ -1238,7 +1502,7 @@ static NSDictionary *category(NSString *title, NSArray *rows)
 {
     NSArray *tabs = [NSArray arrayWithObjects:@"home", @"trending", @"activity", @"friends", @"profile", nil];
     if (!onlineView) {
-        onlineView = [[LMHomeView alloc] initWithFrame:[[window contentView] bounds]];
+        onlineView = [[LMSkinHomeClass() alloc] initWithFrame:[[window contentView] bounds]];
         [onlineView setDelegate:self];
         [self addScreen:onlineView];
     }
@@ -1371,10 +1635,10 @@ static NSDictionary *category(NSString *title, NSArray *rows)
 /* ---- Share (a QR code + link, Send to Friends, Post to Activity) and Report Issue (to the
    server's owner). Nothing here deletes anything: the user wants no Delete in Lumina. ---- */
 
-- (LMTextEntryView *)entryPage
+- (id)entryPage
 {
     if (!entry) {
-        entry = [[LMTextEntryView alloc] initWithFrame:[[window contentView] bounds]];
+        entry = [[LMSkinEntryClass() alloc] initWithFrame:[[window contentView] bounds]];
         [[window contentView] addSubview:entry positioned:NSWindowAbove relativeTo:nil];
     }
     [entry removeFromSuperview];                /* above the choice page whenever it opens */
@@ -2155,7 +2419,7 @@ static NSDictionary *category(NSString *title, NSArray *rows)
         return;
     }
     if (!userView) {
-        userView = [[LMUserView alloc] initWithFrame:[[window contentView] bounds]];
+        userView = [[LMSkinUserClass() alloc] initWithFrame:[[window contentView] bounds]];
         [userView setDelegate:self];
         [[window contentView] addSubview:userView positioned:NSWindowAbove relativeTo:nil];
     }
@@ -2221,7 +2485,7 @@ static NSDictionary *category(NSString *title, NSArray *rows)
 - (LMPhotoView *)photoPage
 {
     if (!photoView) {
-        photoView = [[LMPhotoView alloc] initWithFrame:[[window contentView] bounds]];
+        photoView = [[LMSkinPhotoClass() alloc] initWithFrame:[[window contentView] bounds]];
         [photoView setDelegate:self];
         [[window contentView] addSubview:photoView positioned:NSWindowAbove relativeTo:nil];
     }
@@ -2282,7 +2546,7 @@ static NSDictionary *category(NSString *title, NSArray *rows)
 - (void)showRecommended:(LMEntry *)lib push:(BOOL)push
 {
     if (!recView) {
-        recView = [[LMHomeView alloc] initWithFrame:[[window contentView] bounds]];
+        recView = [[LMSkinHomeClass() alloc] initWithFrame:[[window contentView] bounds]];
         [recView setDelegate:self];
         [self addScreen:recView];
     }
@@ -2402,6 +2666,40 @@ static NSDictionary *category(NSString *title, NSArray *rows)
                           target:self chose:@selector(friendChosen:) cancelled:@selector(shareDone)];
 }
 
+/* a mouse move or click at a point of the window (y from the top), sent to the view under it */
+- (void)testMouse:(NSString *)step
+{
+    NSArray *kv = [step componentsSeparatedByString:@":"], *xy = [[kv objectAtIndex:1] componentsSeparatedByString:@","];
+    NSString *kind = [kv objectAtIndex:0];
+    NSView *cv = [window contentView];
+    double H = [cv bounds].size.height;
+    NSPoint p = NSMakePoint([[xy objectAtIndex:0] doubleValue], [xy count] > 1 ? H - [[xy objectAtIndex:1] doubleValue] : 0);
+    NSView *v = [cv hitTest:p];
+    NSEvent *e;
+    if (player && ![kind isEqual:@"scroll"]) {            /* the player's window gets the mouse while a video plays */
+        [player testMouse:[kind isEqual:@"click"] ? @"click" : @"move" x:p.x y:[[xy objectAtIndex:1] doubleValue]];
+        NSLog(@"Lumina: TEST %@ in the player", kind);
+        return;
+    }
+    if ([kind isEqual:@"scroll"]) {
+        if ([front respondsToSelector:@selector(scrollBy:)])
+            [(id)front scrollBy:[[xy objectAtIndex:0] doubleValue]];
+        return;
+    }
+    if (!v)
+        v = front;
+    e = [NSEvent mouseEventWithType:[kind isEqual:@"click"] ? NSLeftMouseDown : NSMouseMoved location:p modifierFlags:0 timestamp:0
+                       windowNumber:[window windowNumber] context:nil eventNumber:0 clickCount:1 pressure:1];
+    NSLog(@"Lumina: TEST %@ %.0f,%.0f -> %@", kind, p.x, H - p.y, [v class]);
+    if ([kind isEqual:@"click"]) {
+        [v mouseDown:e];
+        e = [NSEvent mouseEventWithType:NSLeftMouseUp location:p modifierFlags:0 timestamp:0 windowNumber:[window windowNumber]
+                                context:nil eventNumber:0 clickCount:1 pressure:0];
+        [v mouseUp:e];
+    } else
+        [v mouseMoved:e];
+}
+
 - (void)testShareThread:(NSString *)key
 {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
@@ -2442,7 +2740,14 @@ static NSDictionary *category(NSString *title, NSArray *rows)
     else if ([s isEqual:@"back"]) a = LMActBack;
     else if ([s isEqual:@"menu"]) a = LMActMenu;
     else if ([s isEqual:@"wait"]) next = 1.0 * times;
+    else if ([s hasPrefix:@"pshot:"] && player) {         /* pshot:name: the player's overlay as a PNG (tests) */
+        [player testShot:[[@"~/Library/Logs/Lumina" stringByExpandingTildeInPath] stringByAppendingPathComponent:
+                          [[s substringFromIndex:6] stringByAppendingString:@".png"]]];
+        next = 1.0;
+    }
     else if ([s hasPrefix:@"shot:"]) {
+        [CATransaction flush];                  /* the quad has no display: make the window draw what changed */
+        [[window contentView] display];
         name = [[@"~/Library/Logs/Lumina" stringByExpandingTildeInPath] stringByAppendingPathComponent:
                 [[s substringFromIndex:5] stringByAppendingString:@".png"]];
         [NSTask launchedTaskWithLaunchPath:@"/usr/sbin/screencapture" arguments:[NSArray arrayWithObjects:@"-x", name, nil]];
@@ -2453,6 +2758,8 @@ static NSDictionary *category(NSString *title, NSArray *rows)
     } else if ([s hasPrefix:@"open:"]) {        /* open:KEY: that item's page (tests) */
         [NSThread detachNewThreadSelector:@selector(testOpenThread:) toTarget:self withObject:[s substringFromIndex:5]];
         next = 3.0;
+    } else if ([s hasPrefix:@"hover:"] || [s hasPrefix:@"click:"] || [s hasPrefix:@"scroll:"]) {   /* hover:x,y click:x,y scroll:px (tests; y from the top) */
+        [self testMouse:s];
     } else if ([s hasPrefix:@"notice:"]) {      /* notice:invite|update|problem: post one (tests) */
         NSString *w = [s substringFromIndex:7];
         [self startNotices];
@@ -2478,6 +2785,13 @@ static NSDictionary *category(NSString *title, NSArray *rows)
             NSLog(@"Lumina: TEST qr written");
         } else
             NSLog(@"Lumina: TEST qr failed");
+    } else if ([s isEqual:@"arrangelibs"]) {
+        [self libArrStart];
+    } else if ([s isEqual:@"arrange"]) {            /* Arrange Home's first page (tests) */
+        [self arrangeStart];
+    } else if ([s hasPrefix:@"search:"]) {        /* search:Some_words: open Search and type into the box (tests) */
+        [self sidebarChose:[NSDictionary dictionaryWithObject:@"search" forKey:@"kind"]];
+        [sidebar typeText:[[s substringFromIndex:7] stringByReplacingOccurrencesOfString:@"_" withString:@" "]];
     } else if ([s hasPrefix:@"settings:"]) {    /* settings:N: Settings, page N (tests) */
         [self showSettings:[[s substringFromIndex:9] intValue]];
     } else if ([s hasPrefix:@"together:"]) {    /* together:KEY: host a room for it, nobody invited (tests) */
@@ -2500,6 +2814,11 @@ static NSDictionary *category(NSString *title, NSArray *rows)
 {
     [self homeOpen:e];
 }
+
+/* the Desktop top bar's search box */
+- (void)sidebarSearchChanged:(NSString *)q { [searchView setQuery:q]; }
+- (void)sidebarSearchCancelled { [self searchBack]; }
+- (void)sidebarSearchDone { [window makeFirstResponder:searchView]; }
 
 - (void)searchBack
 {

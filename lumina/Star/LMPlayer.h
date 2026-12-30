@@ -79,6 +79,13 @@ NSString *LMPref(NSString *key, NSString *fallback);
     int           pageCol, pageFocusL, pageFocusR, pageOffL, pageOffR;
     BOOL          skipFocus;          /* Up from the bar: the Skip button has the keyboard */
     BOOL          live;               /* a Live TV channel: no seeking, no length, no reports */
+    /* the Desktop skin's bar: Plex Web's, with a mouse for everything */
+    BOOL          desk, scrubbing;
+    double        deskHoverX;
+    int           deskHover, pageHover;
+    CALayer      *deskBack;
+    CATextLayer  *deskTitle;
+    NSArray      *deskExtra;
     /* Watch Together: the room's sync; others' pauses and seeks are followed */
     LMTogether   *together;
     NSString     *togetherNote;       /* "Ann paused", shown a few seconds */
@@ -89,6 +96,8 @@ NSString *LMPref(NSString *key, NSString *fallback);
 - (id)initWithEntry:(LMEntry *)e fromStart:(BOOL)fromStart queue:(NSArray *)q delegate:(id)d;
 - (BOOL)performAction:(LMAction)a;
 - (void)stop;
+- (void)testMouse:(NSString *)kind x:(double)x y:(double)yTop;      /* tests */
+- (void)testShot:(NSString *)path;
 /* Watch Together: play in step with the room (the player keeps it, and stops it at the end).
    An entry whose item has luminaStartAt (seconds) starts there (joining a room). */
 - (void)setTogether:(LMTogether *)t;

@@ -25,7 +25,7 @@ LMAction LMActionForKey(NSEvent *e)
 NSString *LMSkin(void)
 {
     NSString *s = [[NSUserDefaults standardUserDefaults] stringForKey:@"LMSkin"];
-    return [s isEqual:@"desktop"] ? @"desktop" : @"htpc";
+    return [[s lowercaseString] isEqual:@"desktop"] ? @"desktop" : @"htpc";
 }
 
 BOOL LMMouseEnabled(void)

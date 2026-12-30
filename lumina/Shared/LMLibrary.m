@@ -191,6 +191,39 @@ static NSString *str(id v) { return [v isKindOfClass:[NSString class]] ? v : ([v
                                     entries:entries
                                        wide:[ident isEqual:@"home.continue"] || [ident isEqual:@"home.ondeck"]]];
     }
+    /* One shelf, not two (user, 2026-12-29): what's in progress first, then each show's next
+       episode and the other On Deck items, none twice and one episode per show. */
+    {
+        LMRow *cont = nil, *deck = nil;
+        int i;
+        for (i = 0; i < (int)[rows count]; i++) {
+            if ([[[rows objectAtIndex:i] identifier] isEqual:@"home.continue"]) cont = [rows objectAtIndex:i];
+            if ([[[rows objectAtIndex:i] identifier] isEqual:@"home.ondeck"]) deck = [rows objectAtIndex:i];
+        }
+        if (cont && deck) {
+            NSMutableArray *merged = [NSMutableArray arrayWithArray:[cont entries]];
+            NSMutableSet *seen = [NSMutableSet set];
+            NSEnumerator *me = [merged objectEnumerator];
+            LMEntry *en;
+            while ((en = [me nextObject])) {
+                NSString *k = str([[en item] string:@"ratingKey"]), *g = str([[en item] string:@"grandparentRatingKey"]);
+                if (k) [seen addObject:k];
+                if (g) [seen addObject:[@"show " stringByAppendingString:g]];
+            }
+            me = [[deck entries] objectEnumerator];
+            while ((en = [me nextObject])) {
+                NSString *k = str([[en item] string:@"ratingKey"]), *g = str([[en item] string:@"grandparentRatingKey"]);
+                if ((k && [seen containsObject:k]) || (g && [seen containsObject:[@"show " stringByAppendingString:g]]))
+                    continue;
+                if (k) [seen addObject:k];
+                if (g) [seen addObject:[@"show " stringByAppendingString:g]];
+                [merged addObject:en];
+            }
+            [rows replaceObjectAtIndex:[rows indexOfObject:cont]
+                            withObject:[LMRow rowWithTitle:@"Continue Watching" identifier:@"home.continue" entries:merged wide:YES]];
+            [rows removeObject:deck];
+        }
+    }
     return rows;
 }
 

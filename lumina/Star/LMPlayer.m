@@ -4,6 +4,7 @@
 #import "LMLibrary.h"
 #import "LMDraw.h"
 #import "LMTogether.h"
+#import "LMDeskStyle.h"
 #import <OpenGL/gl.h>
 #import <OpenGL/glext.h>
 #import <OpenGL/OpenGL.h>
@@ -178,6 +179,8 @@ static void pack422(const AVFrame *f, uint8_t *dst, int w, int h)
 }
 - (void)mouseMoved:(NSEvent *)e { [owner performSelector:@selector(mouseMovedIn:) withObject:e]; }
 - (void)mouseDown:(NSEvent *)e { [owner performSelector:@selector(mouseDownIn:) withObject:e]; }
+- (void)mouseDragged:(NSEvent *)e { [owner performSelector:@selector(mouseDraggedIn:) withObject:e]; }
+- (void)mouseUp:(NSEvent *)e { [owner performSelector:@selector(mouseUpIn:) withObject:e]; }
 
 - (void)prepareOpenGL
 {
@@ -516,6 +519,19 @@ static NSString *timeString(double s)
 - (void)updateScrubber;
 - (void)tickClock;
 - (void)setTitles;
+- (void)layoutDeskBar;
+- (void)layoutDeskPage;
+- (void)testShot:(NSString *)path;
+- (void)refreshSettingsRight;
+- (void)closePage;
+- (void)pageChoose;
+- (void)mouseUpIn:(NSEvent *)ev;
+- (void)showTogetherNote:(NSString *)n;
+- (void)testMouse:(NSString *)kind x:(double)x y:(double)yTop;
+- (int)deskButtonAt:(CGPoint)p;
+- (void)clickButton:(int)b;
+- (void)pageClickAt:(CGPoint)p;
+- (void)pageHoverAt:(CGPoint)p;
 - (void)openSettings;
 - (void)layoutPage;
 - (BOOL)isTrailer;
@@ -755,7 +771,12 @@ static NSString *timeString(double s)
         video = [[LMVideoView alloc] initWithFrame:NSMakeRect(0, 0, f.size.width, f.size.height) pixelFormat:pf];
         [video setOwner:self];
         [videoWin setContentView:video];
+        desk = [[[NSUserDefaults standardUserDefaults] stringForKey:@"LMSkin"] isEqual:@"Desktop"];
+        deskHover = pageHover = -1;
+        deskHoverX = -1;
         [self makeOverlay:f];
+        if (desk)
+            [self layoutDeskBar];
         [videoWin makeKeyAndOrderFront:nil];
         [videoWin makeFirstResponder:video];
         [self setTitles];
@@ -1164,6 +1185,158 @@ static NSString *timeString(double s)
 
 /* ---- the overlay ---- */
 
+/* ---- the Desktop skin's bar (Plex Web's player, measured from the user's screenshots): a slim
+   dark bar along the bottom, the progress line on its top edge, title / episode / time at the
+   left, previous, back, play, forward, next and stop in the middle, subtitles, quality, queue
+   and settings at the right; a round "<" at the top left. Fixed point sizes (not scaled). ---- */
+
+- (void)layoutDeskBar
+{
+    double W = root.bounds.size.width, H = root.bounds.size.height, BH = 76, sz = 40, cx = W / 2, y = 38;
+    int i;
+    int mid[6] = { 2, 3, 4, 5, 6, 7 }, right[4] = { 9, 8, 1, 0 };     /* settings, queue, quality, subtitles */
+    [CATransaction begin];
+    [CATransaction setValue:(id)kCFBooleanTrue forKey:kCATransactionDisableActions];
+    shade.contents = nil;
+    shade.backgroundColor = LMGrey(0.06, 0.96);
+    shade.frame = CGRectMake(0, 0, W, BH);
+    track.frame = CGRectMake(0, BH - 3, W, 5);
+    track.backgroundColor = LMGrey(1, 0.22);
+    bar.backgroundColor = LMAccent();
+    knob.bounds = CGRectMake(0, 0, 13, 13);
+    knob.cornerRadius = 6.5;
+    ghost.bounds = CGRectMake(0, 0, 13, 13);
+    ghost.cornerRadius = 6.5;
+    stepL.bounds = CGRectMake(0, 0, 90, 26);
+    stepL.fontSize = 14;
+    stepL.backgroundColor = LMGrey(0.12, 0.95);
+    stepL.cornerRadius = 4;
+    titleL.fontSize = 16;
+    titleL.font = (CFTypeRef)[NSFont boldSystemFontOfSize:16];
+    titleL.frame = CGRectMake(24, 40, W * 0.32, 22);
+    subL.fontSize = 13;
+    subL.frame = CGRectMake(24, 22, W * 0.32, 18);
+    timeL.fontSize = 13;
+    timeL.frame = CGRectMake(24, 5, 260, 17);
+    durL.hidden = YES;
+    clockL.string = @"";
+    for (i = 0; i < 6; i++) {                            /* the middle cluster */
+        NSArray *b = [buttons objectAtIndex:mid[i]];
+        double x = cx - 3 * (sz + 8) + i * (sz + 8);
+        ((CALayer *)[b objectAtIndex:0]).frame = CGRectMake(x, y - sz / 2, sz, sz);
+        ((CALayer *)[b objectAtIndex:0]).cornerRadius = sz / 2;
+        ((CALayer *)[b objectAtIndex:1]).bounds = CGRectMake(0, 0, 22, 22);
+        ((CALayer *)[b objectAtIndex:1]).position = CGPointMake(x + sz / 2, y);
+    }
+    for (i = 0; i < 4; i++) {                            /* the right cluster */
+        NSArray *b = [buttons objectAtIndex:right[i]];
+        double x = W - 24 - sz - i * (sz + 8);
+        ((CALayer *)[b objectAtIndex:0]).frame = CGRectMake(x, y - sz / 2, sz, sz);
+        ((CALayer *)[b objectAtIndex:0]).cornerRadius = sz / 2;
+        ((CALayer *)[b objectAtIndex:1]).bounds = CGRectMake(0, 0, 22, 22);
+        ((CALayer *)[b objectAtIndex:1]).position = CGPointMake(x + sz / 2, y);
+    }
+    if (!deskBack) {                                     /* the round "<" at the top left */
+        CGImageRef im = LMDeskArrowButton(40, NO, 0.18);
+        deskBack = [[CALayer layer] retain];
+        deskBack.anchorPoint = CGPointMake(0, 0);
+        deskBack.contents = (id)im;
+        if (im) CGImageRelease(im);
+        [root addSublayer:deskBack];
+        {
+            NSArray *old = barLayers;
+            barLayers = [[old arrayByAddingObject:deskBack] retain];
+            [old release];
+        }
+    }
+    deskBack.frame = CGRectMake(24, H - 24 - 40, 40, 40);
+    [CATransaction commit];
+}
+
+- (int)deskButtonAt:(CGPoint)p
+{
+    int i;
+    for (i = 0; i < (int)[buttons count]; i++) {
+        CALayer *bg = [[buttons objectAtIndex:i] objectAtIndex:0];
+        if (!bg.hidden && CGRectContainsPoint(CGRectInset(bg.frame, -3, -3), p))
+            return i;
+    }
+    return -1;
+}
+
+/* a click on a bar button does what Return does on it */
+- (void)clickButton:(int)b
+{
+    osdActive = YES;
+    skipFocus = NO;
+    osdFocus = b;
+    [self performAction:LMActSelect];
+    if (!menuOpen && !closed) {
+        osdActive = NO;
+        [self layoutButtons];
+    }
+}
+
+/* the page rows (subtitles, quality, queue, settings): the row under a point, or -1 */
+- (BOOL)pageRowAt:(CGPoint)p side:(int *)side index:(int *)idx
+{
+    int sd, i;
+    for (sd = 0; sd < 2; sd++) {
+        NSArray *rowsL = sd ? pageRowsR : pageRowsL;
+        for (i = 0; i < (int)[rowsL count]; i++) {
+            CALayer *bg = [[rowsL objectAtIndex:i] objectAtIndex:0];
+            if (!bg.hidden && CGRectContainsPoint(bg.frame, p)) {
+                *side = sd;
+                *idx = (sd ? pageOffR : pageOffL) + i;
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+- (void)pageHoverAt:(CGPoint)p
+{
+    int sd, idx;
+    BOOL two = [pageKind isEqual:@"settings"];
+    if (![self pageRowAt:p side:&sd index:&idx])
+        return;
+    if (!two) {
+        if (idx != pageFocusL) { pageFocusL = idx; [self layoutPage]; }
+    } else if (sd == 0) {
+        if (idx != pageFocusL || pageCol != 0) { pageFocusL = idx; pageFocusR = 0; pageOffR = 0; pageCol = 0; [self refreshSettingsRight]; [self layoutPage]; }
+    } else if (idx != pageFocusR || pageCol != 1) {
+        pageFocusR = idx;
+        pageCol = 1;
+        [self layoutPage];
+    }
+}
+
+- (void)pageClickAt:(CGPoint)p
+{
+    int sd, idx;
+    BOOL two = [pageKind isEqual:@"settings"];
+    if (![self pageRowAt:p side:&sd index:&idx]) {
+        [self closePage];                              /* a click on the empty slate closes it */
+        return;
+    }
+    if (!two) {
+        pageFocusL = idx;
+        [self pageChoose];
+    } else if (sd == 0) {
+        pageFocusL = idx;
+        pageFocusR = 0;
+        pageOffR = 0;
+        pageCol = 0;
+        [self refreshSettingsRight];
+        [self layoutPage];
+    } else {
+        pageCol = 1;
+        pageFocusR = idx;
+        [self pageChoose];
+    }
+}
+
 - (void)layoutButtons
 {
     int i;
@@ -1183,9 +1356,9 @@ static NSString *timeString(double s)
             what = e && !lm_engine_paused(e) ? @"pause" : @"play";
         if ([what isEqual:@"quality"])
             what = [NSString stringWithFormat:@"text:%@", [playback quality].height >= 720 ? @"HD" : @"SD"];
-        img = LMIconImage(what, (int)(34 * k), c, c, on ? 0.12 : 1,
+        img = LMIconImage(what, desk ? 22 : (int)(34 * k), c, c, on ? 0.12 : 1,
                           live && ([what isEqual:@"rew"] || [what isEqual:@"ff"] || [what isEqual:@"prev"] || [what isEqual:@"next"]) ? 0.3 : 1);   /* dimmed: no skipping on live TV */
-        ((CALayer *)[b objectAtIndex:0]).backgroundColor = on ? LMGrey(1, 1) : LMGrey(1, 0);
+        ((CALayer *)[b objectAtIndex:0]).backgroundColor = on ? LMGrey(1, 1) : LMGrey(1, desk && i == deskHover ? 0.16 : 0);
         ((CALayer *)[b objectAtIndex:1]).contents = (id)img;
         CGImageRelease(img);
     }
@@ -1257,7 +1430,13 @@ static NSString *stepText(double s)
         timeL.string = timeString(seekTarget);
     } else {
         ghost.hidden = YES;
-        stepL.hidden = YES;
+        if (desk && deskHoverX >= 0 && dur > 0 && !menuOpen) {          /* the time under the mouse, over the scrubber */
+            double f = MAX(0, MIN(1, (deskHoverX - x0) / track.frame.size.width));
+            stepL.string = timeString(f * dur);
+            stepL.position = CGPointMake(MAX(x0 + 40, MIN(x0 + W - 40, deskHoverX)), y + 16);
+            stepL.hidden = NO;
+        } else
+            stepL.hidden = YES;
         timeL.string = timeString(pos);
     }
     durL.string = dur > 0 ? timeString(dur) : @"";
@@ -1268,6 +1447,10 @@ static NSString *stepText(double s)
         durL.string = [NSString stringWithFormat:@"Ends at %@   %@", h24 ? [NSString stringWithFormat:@"%d:%02d", [end hourOfDay], [end minuteOfHour]]
                        : [NSString stringWithFormat:@"%d:%02d %@", h ? h : 12, [end minuteOfHour], [end hourOfDay] < 12 ? @"AM" : @"PM"],
                        timeString(dur)];
+    }
+    if (desk) {                                    /* "1:02 / 36:42" under the title, as Plex Web */
+        timeL.string = [NSString stringWithFormat:@"%@ / %@", timeL.string, dur > 0 ? timeString(dur) : @""];
+        durL.string = @"";
     }
     [CATransaction commit];
 }
@@ -1280,7 +1463,7 @@ static NSString *stepText(double s)
 
 - (void)tickClock
 {
-    clockL.string = LMClockString();
+    clockL.string = desk ? @"" : LMClockString();
 }
 
 - (void)showOverlay
@@ -1595,9 +1778,101 @@ static NSDictionary *selectedOf(NSArray *a)
     return [NSArray array];
 }
 
+/* the Desktop skin's pages (subtitles, quality, queue, settings): a card in the middle of the dimmed
+   picture, like the app's dialogs: a title, rows with the focused one's text in amber, a tick for
+   the chosen one; Settings has its categories at the left and their choices at the right */
+- (void)layoutDeskPage
+{
+    double W = root.bounds.size.width, H = root.bounds.size.height, rowH = 46, bh = 40, pad = 30;
+    BOOL two = [pageKind isEqual:@"settings"];
+    int side, i, maxRows = 10, shown = 0;
+    double lw = two ? 290 : 440, rw = 420, cw, ch, cx, cy, rowsTop;
+    [CATransaction begin];
+    [CATransaction setValue:(id)kCFBooleanTrue forKey:kCATransactionDisableActions];
+    pageL.hidden = !menuOpen;
+    pageL.contents = nil;
+    pageL.backgroundColor = LMGrey(0.04, 0.74);
+    for (side = 0; side < (two ? 2 : 1); side++) {
+        int n = (int)[(side ? pageRight : pageLeft) count];
+        shown = MAX(shown, MIN(maxRows, n));
+    }
+    cw = pad * 2 + lw + (two ? 16 + rw : 0);
+    ch = pad + 28 + 18 + MAX(1, shown) * rowH + pad - 6;
+    cx = floor((W - cw) / 2);
+    cy = floor((H - ch) / 2);
+    pagePane.hidden = NO;
+    pagePane.backgroundColor = LMDeskPanel();
+    pagePane.cornerRadius = 6;
+    pagePane.frame = CGRectMake(cx, cy, cw, ch);
+    pagePane.zPosition = 1;
+    pageTitle.hidden = YES;                                           /* the HTPC's big centred title */
+    if (!deskTitle) {
+        deskTitle = [LMDeskLabel(22, YES, 0.98) retain];
+        deskTitle.zPosition = 5;
+        [pageL addSublayer:deskTitle];
+    }
+    deskTitle.hidden = NO;
+    deskTitle.string = pageTitle.string;
+    deskTitle.frame = CGRectMake(cx + pad, cy + ch - pad - 26, cw - pad * 2, 28);
+    rowsTop = cy + ch - pad - 28 - 18;
+    for (side = 0; side < 2; side++) {
+        NSArray *rowsL = side ? pageRowsR : pageRowsL, *items = side ? pageRight : pageLeft;
+        int focus = side ? pageFocusR : pageFocusL, *off = side ? &pageOffR : &pageOffL;
+        double x = cx + pad + (side ? lw + 16 : 0), w = side ? rw : lw;
+        BOOL active = !two || pageCol == side;
+        if (focus < *off) *off = focus;
+        if (focus >= *off + maxRows) *off = focus - maxRows + 1;
+        for (i = 0; i < 10; i++) {
+            NSArray *L = [rowsL objectAtIndex:i];
+            CALayer *bg = [L objectAtIndex:0], *ic = [L objectAtIndex:3];
+            CATextLayer *t = [L objectAtIndex:1], *v = [L objectAtIndex:2];
+            int idx = *off + i;
+            BOOL show = (!side || two) && idx < (int)[items count], on, sel;
+            NSDictionary *d = show ? [items objectAtIndex:idx] : nil;
+            double y = rowsTop - (i + 1) * rowH + (rowH - bh);
+            bg.hidden = t.hidden = v.hidden = ic.hidden = !show;
+            bg.zPosition = 3;
+            t.zPosition = v.zPosition = ic.zPosition = 4;
+            if (!show)
+                continue;
+            on = idx == focus && active;
+            sel = two && side == 0 && idx == focus;                     /* the category on show */
+            bg.frame = CGRectMake(x, y, w, bh);
+            bg.cornerRadius = 4;
+            bg.backgroundColor = LMGrey(1, on ? 0.14 : (sel ? 0.1 : 0.05));
+            t.string = [d objectForKey:@"title"];
+            v.string = [d objectForKey:@"value"] ? [d objectForKey:@"value"] : @"";
+            t.fontSize = v.fontSize = 15;
+            t.foregroundColor = on || sel ? LMAccent() : LMGrey(0.95, [d objectForKey:@"do"] || side == 0 ? 1 : 0.7);
+            v.foregroundColor = LMGrey(0.7, 1);
+            t.alignmentMode = kCAAlignmentLeft;
+            t.frame = CGRectMake(x + 16, y, w * 0.6, bh);
+            if ([v.string length]) {
+                v.alignmentMode = kCAAlignmentRight;
+                v.frame = CGRectMake(x + w * 0.4, y, w * 0.6 - 16 - (side == 0 ? 22 : 0), bh);
+            } else
+                v.frame = CGRectZero;
+            {
+                NSString *icon = [[d objectForKey:@"checked"] boolValue] ? @"tick" : (two && side == 0 ? @"chevron" : nil);
+                CGImageRef img = icon ? LMIconImage(icon, 18, 0.898, 0.627, 0.051, 1) : NULL;
+                ic.bounds = CGRectMake(0, 0, 18, 18);
+                ic.contents = (id)img;
+                ic.position = CGPointMake(x + w - 22, y + bh / 2);
+                if (img) CGImageRelease(img);
+            }
+        }
+    }
+    [CATransaction commit];
+    [video overlayChanged];
+}
+
 - (void)layoutPage
 {
     double W = root.bounds.size.width, H = root.bounds.size.height, rowH = 64 * k, bh = 50 * k;
+    if (desk) {
+        [self layoutDeskPage];
+        return;
+    }
     BOOL two = [pageKind isEqual:@"settings"];
     int side, i, maxRows = 10;
     [CATransaction begin];
@@ -2055,30 +2330,136 @@ static const double kSteps[] = { 10, 30, 60, 180, 300, 600 };
 
 - (void)mouseMovedIn:(NSEvent *)ev
 {
-    if (LMMouseEnabled())
-        [self showOverlay];
+    CGPoint p;
+    if (!LMMouseEnabled())
+        return;
+    [self showOverlay];
+    if (!desk)
+        return;
+    p = NSPointToCGPoint([video convertPoint:[ev locationInWindow] fromView:nil]);
+    if (menuOpen) {
+        [self pageHoverAt:p];
+        return;
+    }
+    {
+        int h = [self deskButtonAt:p];
+        if (h != deskHover) {
+            deskHover = h;
+            [self layoutButtons];
+        }
+        deskHoverX = CGRectContainsPoint(CGRectInset(track.frame, 0, -14), p) && !live ? p.x : -1;
+        [video overlayChanged];
+    }
 }
 
 - (void)mouseDownIn:(NSEvent *)ev
 {
     NSPoint p;
     CGRect hit;
+    CGPoint cp;
     if (!LMMouseEnabled())
         return;
     p = [video convertPoint:[ev locationInWindow] fromView:nil];
-    [self showOverlay];
-    hit = CGRectInset(track.frame, 0, -20 * k);
-    if (CGRectContainsPoint(hit, NSPointToCGPoint(p)) && [playback duration] > 0) {
-        seekTarget = (p.x - track.frame.origin.x) / track.frame.size.width * [playback duration];
-        seeking = YES;
-        lastInput = [NSDate timeIntervalSinceReferenceDate] - SEEK_SETTLE;   /* at once */
+    cp = NSPointToCGPoint(p);
+    if (menuOpen && desk) {
+        [self pageClickAt:cp];
+        [video overlayChanged];
         return;
     }
-    if (p.x < 120 * k && p.y > root.bounds.size.height - 120 * k) {
+    [self showOverlay];
+    if (!skipBg.hidden && CGRectContainsPoint(skipBg.frame, cp)) {         /* Skip Intro / Credits */
+        [self skipNow];
+        return;
+    }
+    if (upShown && CGRectContainsPoint(upPanel.frame, cp)) {                /* Up Next: play it now */
+        wantNext = YES;
+        return;
+    }
+    if (desk) {
+        int b = [self deskButtonAt:cp];
+        if (b >= 0) {
+            [self clickButton:b];
+            [video overlayChanged];
+            return;
+        }
+        if (deskBack && CGRectContainsPoint(CGRectInset(deskBack.frame, -4, -4), cp)) {
+            [self stop];                                                  /* the round "<": back to the page */
+            return;
+        }
+    }
+    hit = CGRectInset(track.frame, 0, desk ? -14 : -20 * k);
+    if (CGRectContainsPoint(hit, cp) && [playback duration] > 0 && !live) {
+        seekTarget = MAX(0, MIN([playback duration] - 1, (p.x - track.frame.origin.x) / track.frame.size.width * [playback duration]));
+        seeking = YES;
+        scrubbing = desk;                                                 /* dragging moves it; letting go goes there */
+        lastInput = [NSDate timeIntervalSinceReferenceDate] - (desk ? 0 : SEEK_SETTLE);
+        [self updateScrubber];
+        return;
+    }
+    if (!desk && p.x < 120 * k && p.y > root.bounds.size.height - 120 * k) {
         [self stop];                         /* the top left corner: back */
         return;
     }
+    if (desk && overlayShown && CGRectContainsPoint(shade.frame, cp))
+        return;                              /* the bar's own empty parts do nothing */
     [self performAction:LMActPlayPause];
+}
+
+/* tests: the overlay's layers drawn into a PNG over black (the quad can't capture its GL window) */
+- (void)testShot:(NSString *)path
+{
+    int W = (int)root.bounds.size.width, H = (int)root.bounds.size.height;
+    unsigned char *px = calloc(1, (size_t)W * H * 4);
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef cg = CGBitmapContextCreate(px, W, H, 8, W * 4, cs, kCGImageAlphaPremultipliedLast);
+    CGImageRef img;
+    NSBitmapImageRep *rep;
+    CGContextSetRGBFillColor(cg, 0.08, 0.1, 0.12, 1);
+    CGContextFillRect(cg, CGRectMake(0, 0, W, H));
+    [root renderInContext:cg];
+    img = CGBitmapContextCreateImage(cg);
+    rep = [[[NSBitmapImageRep alloc] initWithCGImage:img] autorelease];
+    [[rep representationUsingType:NSPNGFileType properties:nil] writeToFile:path atomically:YES];
+    CGImageRelease(img);
+    CGContextRelease(cg);
+    CGColorSpaceRelease(cs);
+    free(px);
+}
+
+/* tests: a mouse move or click at a point of the player's window (y from the top) */
+- (void)testMouse:(NSString *)kind x:(double)x y:(double)yTop
+{
+    NSPoint p = NSMakePoint(x, root.bounds.size.height - yTop);
+    NSEvent *e = [NSEvent mouseEventWithType:[kind isEqual:@"move"] ? NSMouseMoved : NSLeftMouseDown location:p modifierFlags:0 timestamp:0
+                                windowNumber:[videoWin windowNumber] context:nil eventNumber:0 clickCount:1 pressure:1];
+    if ([kind isEqual:@"move"])
+        [self mouseMovedIn:e];
+    else {
+        [self mouseDownIn:e];
+        [self mouseUpIn:e];
+    }
+    [video overlayChanged];
+}
+
+- (void)mouseDraggedIn:(NSEvent *)ev
+{
+    NSPoint p;
+    if (!scrubbing || [playback duration] <= 0)
+        return;
+    p = [video convertPoint:[ev locationInWindow] fromView:nil];
+    seekTarget = MAX(0, MIN([playback duration] - 1, (p.x - track.frame.origin.x) / track.frame.size.width * [playback duration]));
+    seeking = YES;
+    lastInput = [NSDate timeIntervalSinceReferenceDate];                  /* not yet: still dragging */
+    [self updateScrubber];
+    [video overlayChanged];
+}
+
+- (void)mouseUpIn:(NSEvent *)ev
+{
+    if (scrubbing) {
+        scrubbing = NO;
+        lastInput = [NSDate timeIntervalSinceReferenceDate] - SEEK_SETTLE;   /* go there now */
+    }
 }
 
 - (void)stopThread:(NSArray *)a

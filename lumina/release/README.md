@@ -1,9 +1,11 @@
 # Lumina for Plex
 
 A full-screen video client for your [Plex Media Server](https://www.plex.tv), made for
-PowerPC G4 and G5 Macs running Mac OS X 10.5. Laid out like Plex's own HTPC app, for a
-Mac connected to a TV, with a remote or a keyboard: your movies, shows and photos, the Plex
-online features, and Watch Together with friends on any other Plex app.
+PowerPC G4 and G5 Macs running Mac OS X 10.5. Two looks, chosen in Settings > Appearance >
+Skin: **HTPC**, laid out like Plex's own HTPC app, for a Mac connected to a TV, with a remote
+or a keyboard; and **Desktop**, laid out like Plex Web, for a Mac with a mouse (a one-button
+mouse is enough: every list and row has visible scroll bars and arrows). Your movies, shows
+and photos, the Plex online features, and Watch Together with friends on any other Plex app.
 
 ![Home](lumina/docs/screenshots/home.png)
 
@@ -26,7 +28,20 @@ online features, and Watch Together with friends on any other Plex app.
   mode, notices for Watch Together invitations, updates and playback problems (in Lumina,
   or through Growl), and updates through Sparkle (Settings > Updates).
 - **Input:** keyboard, remote controls and media keys (the Apple Remote on an iMac G5 is
-  supported but untested: alpha), and an optional mouse.
+  supported but untested: alpha), and the mouse (always on in the Desktop skin, optional in
+  HTPC).
+- **Make it yours:** Settings > Appearance > Arrange Home moves or hides Home's shelves
+  (Continue Watching and On Deck are one shelf), Arrange Libraries orders the libraries
+  down the side.
+
+The Desktop skin:
+
+| | |
+|---|---|
+| ![Desktop Home](lumina/docs/screenshots/desktop-home.png) **Home:** shelves of posters, a side rail, a menu and search in the top bar | ![Desktop library](lumina/docs/screenshots/desktop-library.png) **Library walls:** sort, filter, a zoom slider and an A-Z rail |
+| ![Desktop show page](lumina/docs/screenshots/desktop-show.png) **Show pages:** the episode, seasons and cast, with tooltips on the buttons | |
+
+The HTPC skin:
 
 | | |
 |---|---|

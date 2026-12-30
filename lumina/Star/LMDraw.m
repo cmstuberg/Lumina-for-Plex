@@ -154,6 +154,9 @@ CGImageRef LMIconImage(NSString *name, int size, double r, double g, double b, d
         [p appendBezierPathWithOvalInRect:NSMakeRect(10.5, 10.5, 3, 3)];
         [p appendBezierPathWithOvalInRect:NSMakeRect(17, 10.5, 3, 3)];
         fill = YES;
+    } else if ([name isEqual:@"close"]) {
+        line(p, 6, 6, 18, 18);
+        line(p, 6, 18, 18, 6);
     } else if ([name isEqual:@"bookmark"]) {
         [p moveToPoint:NSMakePoint(7, 20)]; [p lineToPoint:NSMakePoint(17, 20)]; [p lineToPoint:NSMakePoint(17, 4)];
         [p lineToPoint:NSMakePoint(12, 8)]; [p lineToPoint:NSMakePoint(7, 4)]; [p closePath];

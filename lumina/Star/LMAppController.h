@@ -13,32 +13,37 @@
     LMScreenView *screen;           /* the one full-screen view: splash, then messages */
     LMSession    *session;
     LMLibrary    *library;
-    LMHomeView   *homeView;         /* made once, shown once signed in */
-    LMGridView   *gridView;         /* made once, reused for every library */
-    LMHomeView   *recView;          /* a library's Recommended page (Home's layout, its hubs) */
+    id            homeView;         /* made once, shown once signed in (LMHomeView or LMDeskHome) */
+    id            gridView;         /* made once, reused for every library (LMGridView or LMDeskGrid) */
+    id            recView;          /* a library's Recommended page (Home's layout, its hubs) */
     LMEntry      *recLibrary;       /* the library recView shows */
-    LMDetailView *detailView;       /* made once: movie, show, season, episode pages */
-    LMGridView   *listView;         /* a second wall: lists opened from a page (an actor's titles) */
+    id            detailView;       /* made once: movie, show, season, episode pages (LMDetailView or LMDeskDetail) */
+    id            listView;         /* a second wall: lists opened from a page (an actor's titles) */
     NSView       *front;            /* the screen in front: gets the remote's actions */
     NSMutableArray *screens;        /* the way back: Home, a wall, a page, ... */
     LMPlayer     *player;           /* while something plays: its own window in front */
-    LMSidebar    *sidebar;          /* the HTPC rail, over the left edge of every screen */
+    id            sidebar;          /* the rail (LMSidebar), or the Desktop shell (LMDeskNav), over every screen */
     NSArray      *libraryEntries;   /* every library Lumina can show (yours, shared) */
-    LMSettingsView *settingsView;
+    id            settingsView;
     LMPhotoView  *photoView;
     LMUserView   *userView;
-    LMHomeView   *onlineView;       /* Watchlist and Discover (Home's layout) */
+    id            onlineView;       /* Watchlist and Discover (Home's layout) */
     NSString     *onlineKind;
     BOOL          watchlistBusy;
     NSArray      *liveChannels;     /* Live TV: every channel (title, key, thumb) */
     LMScreenSaverView *saver;       /* Settings > Experience > Screen Saver */
     NSTimer      *saverTimer;
     NSTimeInterval lastAct;         /* the last remote/key action through act: */         /* Plex Home: who's watching (slice 7) */
-    NSArray      *pendingHome;      /* Home rows that came while a video played */        /* photos full screen and slideshows (slice 6) */   /* Plex HTPC's two-pane Settings */
-    LMSearchView *searchView;       /* made the first time Search is chosen */
-    LMChoiceView *choice;           /* Plex HTPC's full-screen choice page (Options, More) */
+    NSArray      *pendingHome;      /* Home rows that came while a video played */
+    NSArray      *homeFull;         /* every Home row as the server sent it (before the user's order and hidden shelves) */
+    NSMutableArray *arrKeys;        /* Arrange Home: the shelves' keys in the user's order */
+    NSMutableDictionary *arrTitles; /* ... and their titles */
+    NSMutableSet *arrHidden;        /* ... and the hidden ones */
+    NSString     *arrSel;           /* the shelf being moved */        /* photos full screen and slideshows (slice 6) */   /* Plex HTPC's two-pane Settings */
+    id            searchView;       /* made the first time Search is chosen (LMSearchView or LMDeskSearch) */
+    id            choice;           /* the choice page (Options, More): LMChoiceView (HTPC) or LMDeskChoice */
     NSDictionary *choiceFor;        /* the rail item or library the page is about */
-    LMTextEntryView *entry;         /* write a message (Share, Report Issue) */
+    id            entry;            /* write a message (Share, Report Issue): LMTextEntryView or LMDeskEntry */
     LMEntry      *shareItem;        /* what Share / Report Issue is about */
     NSString     *shareLink;        /* its l.plex.tv link (nil until it arrives) */
     NSArray      *shareFriends;     /* Send to Friends: NSDictionaries id, username, title */
@@ -69,7 +74,7 @@
 - (void)goTo:(NSView *)v;
 - (void)goBack;
 - (void)addScreen:(NSView *)v;
-- (LMGridView *)makeGrid;
+- (id)makeGrid;
 - (void)openDetail:(LMEntry *)e;
 - (LMLibrary *)library;
 - (void)updateSidebar;
