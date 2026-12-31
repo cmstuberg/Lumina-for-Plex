@@ -1,0 +1,456 @@
+--- a/SUBasicUpdateDriver.m
++++ b/SUBasicUpdateDriver.m
+@@ -180,6 +180,7 @@
+ 
+ - (void)downloadDidFinish:(NSURLDownload *)d
+ {
++	NSLog(@"Sparkle: downloaded %@", downloadPath);
+ 	// ppc: every update must be signed, whatever it was downloaded over (stock 1.5
+ 	// skipped the check when the appcast and the archive both came over HTTPS).
+ 	// An app with an Ed25519 key (SUPublicEDKey) needs a valid sparkle:edSignature,
+@@ -217,6 +218,7 @@
+ 
+ - (void)download:(NSURLDownload *)download didFailWithError:(NSError *)error
+ {
++	NSLog(@"Sparkle: the download failed: %@", [error localizedDescription]);
+ 	// Get rid of what we've downloaded so far, if anything.
+ 	if (downloadPath != nil)
+ 		[[NSWorkspace sharedWorkspace] performFileOperation:NSWorkspaceRecycleOperation source:[downloadPath stringByDeletingLastPathComponent] destination:@"" files:[NSArray arrayWithObject:[downloadPath lastPathComponent]] tag:NULL];
+@@ -256,12 +258,14 @@
+ 
+ - (void)unarchiverDidFinish:(SUUnarchiver *)ua
+ {
++	NSLog(@"Sparkle: extracted %@", downloadPath);
+ 	if (ua) { CFRelease(ua); }
+ 	[self installUpdate];
+ }
+ 
+ - (void)unarchiverDidFail:(SUUnarchiver *)ua
+ {
++	NSLog(@"Sparkle: extracting %@ failed", downloadPath);
+ 	if (ua) { CFRelease(ua); }
+ 
+ 	if ([updateItem isDeltaUpdate]) {
+@@ -333,6 +337,9 @@
+ 	}		
+ 	
+ 	NSString *pathToRelaunch = [host bundlePath];
++	if ([SUInstaller installedPath] != nil)
++		pathToRelaunch = [SUInstaller installedPath];   // ppc: the app as installed (see SUInstaller)
++	NSLog(@"Sparkle: relaunching %@ after %d quits", pathToRelaunch, [[NSProcessInfo processInfo] processIdentifier]);
+ 	if ([[updater delegate] respondsToSelector:@selector(pathToRelaunchForUpdater:)])
+ 		pathToRelaunch = [[updater delegate] pathToRelaunchForUpdater:updater];
+ 	[NSTask launchedTaskWithLaunchPath:relaunchPath arguments:[NSArray arrayWithObjects:pathToRelaunch, [NSString stringWithFormat:@"%d", [[NSProcessInfo processInfo] processIdentifier]], nil]];
+--- a/SUInstaller.h
++++ b/SUInstaller.h
+@@ -16,6 +16,10 @@
+ @interface SUInstaller : NSObject { }
+ + (void)installFromUpdateFolder:(NSString *)updateFolder overHost:(SUHost *)host delegate:delegate synchronously:(BOOL)synchronously versionComparator:(id <SUVersionComparison>)comparator;
+ + (void)finishInstallationWithResult:(BOOL)result host:(SUHost *)host error:(NSError *)error delegate:delegate;
++/* ppc: where the new app was put (it can differ from the host's own path: the update's name wins over
++   a leftover "Name (29)"), so the relaunch opens that path */
+++ (NSString *)installedPath;
+++ (void)setInstalledPath:(NSString *)path;
+ @end
+ 
+ @interface NSObject (SUInstallerDelegateInformalProtocol)
+--- a/SUInstaller.m
++++ b/SUInstaller.m
+@@ -11,8 +11,17 @@
+ #import "SUPackageInstaller.h"
+ #import "SUHost.h" 
+ 
++static NSString *sInstalledPath = nil;
++
+ @implementation SUInstaller
+ 
+++ (NSString *)installedPath { return sInstalledPath; }
+++ (void)setInstalledPath:(NSString *)path
++{
++	[sInstalledPath autorelease];
++	sInstalledPath = [path copy];
++}
++
+ + (BOOL)isAliasFolderAtPath:(NSString *)path
+ {
+ 	FSRef fileRef;
+@@ -35,6 +44,8 @@
+ 
+ + (void)installFromUpdateFolder:(NSString *)updateFolder overHost:(SUHost *)host delegate:delegate synchronously:(BOOL)synchronously versionComparator:(id <SUVersionComparison>)comparator
+ {
++	[self setInstalledPath:nil];
++	NSLog(@"Sparkle: installing from %@ over %@", updateFolder, [host bundlePath]);
+ 	// Search subdirectories for the application
+ 	NSString *currentFile, *newAppDownloadPath = nil, *bundleFileName = [[host bundlePath] lastPathComponent], *alternateBundleFileName = [[host name] stringByAppendingPathExtension:[[host bundlePath] pathExtension]];
+ 	BOOL isPackage = NO;
+--- a/SUPlainInstallerInternals.h
++++ b/SUPlainInstallerInternals.h
+@@ -14,6 +14,9 @@
+ @interface SUPlainInstaller (Internals)
+ + (NSString *)temporaryNameForPath:(NSString *)path;
+ + (BOOL)copyPathWithAuthentication:(NSString *)src overPath:(NSString *)dst temporaryName:(NSString *)tmp error:(NSError **)error;
+++ (BOOL)copyPathWithForcedAuthentication:(NSString *)src toPath:(NSString *)dst newPath:(NSString *)newPath oldPath:(NSString *)oldPath error:(NSError **)error;
+++ (NSString *)finalNameForUpdate:(NSString *)src host:(NSString *)dst;
+++ (void)movePathToTrash:(NSString *)path;
+ @end
+ 
+ #endif
+--- a/SUPlainInstallerInternals.m
++++ b/SUPlainInstallerInternals.m
+@@ -15,6 +15,8 @@
+ #import <sys/wait.h>
+ #import <dirent.h>
+ #import <unistd.h>
++#import <errno.h>
++#import <signal.h>
+ 
+ @interface SUPlainInstaller (MMExtendedAttributes)
+ // Removes the directory tree rooted at |root| from the file quarantine.
+@@ -85,106 +87,93 @@
+ 	return [tempDir lastPathComponent];
+ }
+ 
+-+ (BOOL)copyPathWithForcedAuthentication:(NSString *)src toPath:(NSString *)dst temporaryPath:(NSString *)tmp error:(NSError **)error
++/* ppc: runs a tool and waits for that one process (stock Sparkle waits for any child, which
++   goes wrong in an app with other children; and its SIGCHLD may be ignored by the app). */
++static int PPCRunTool(const char *tool, const char *a1, const char *a2, const char *a3)
+ {
+-	const char* srcPath = [src fileSystemRepresentation];
+-	const char* tmpPath = [tmp fileSystemRepresentation];
+-	const char* dstPath = [dst fileSystemRepresentation];
+-	
++	pid_t pid;
++	int status = 0, rc;
++	sig_t old = signal(SIGCHLD, SIG_DFL);
++	pid = fork();
++	if (pid == 0)
++	{
++		execl(tool, tool, a1, a2, a3, (char *)NULL);
++		_exit(127);
++	}
++	if (pid < 0)
++	{
++		signal(SIGCHLD, old);
++		return -1;
++	}
++	while (waitpid(pid, &status, 0) == -1 && errno == EINTR) { }
++	rc = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
++	signal(SIGCHLD, old);
++	return rc;
++}
++
++/* ppc: the same steps as root, for an app in a folder this user can't write to (the password
++   prompt). Copy the update next to the app first, then swap, and put the old one back if the
++   swap fails: the user is never left without an app. */
+++ (BOOL)copyPathWithForcedAuthentication:(NSString *)src toPath:(NSString *)dst newPath:(NSString *)newPath oldPath:(NSString *)oldPath error:(NSError **)error
++{
++	const char *srcPath = [src fileSystemRepresentation], *newP = [newPath fileSystemRepresentation];
++	const char *oldP = [oldPath fileSystemRepresentation], *dstPath = [dst fileSystemRepresentation];
+ 	struct stat dstSB;
+-	stat(dstPath, &dstSB);
+-	
+ 	AuthorizationRef auth = NULL;
+ 	OSStatus authStat = errAuthorizationDenied;
+-	while (authStat == errAuthorizationDenied) {
+-		authStat = AuthorizationCreate(NULL,
+-									   kAuthorizationEmptyEnvironment,
+-									   kAuthorizationFlagDefaults,
+-									   &auth);
+-	}
+-	
+ 	BOOL res = NO;
+-	if (authStat == errAuthorizationSuccess) {
+-		res = YES;
+-		
++
++	if (stat(dstPath, &dstSB) != 0)
++		dstSB.st_uid = dstSB.st_gid = 0;
++	while (authStat == errAuthorizationDenied)
++		authStat = AuthorizationCreate(NULL, kAuthorizationEmptyEnvironment, kAuthorizationFlagDefaults, &auth);
++	if (authStat != errAuthorizationSuccess)
++	{
++		if (error != nil)
++			*error = [NSError errorWithDomain:SUSparkleErrorDomain code:SUAuthenticationFailure userInfo:[NSDictionary dictionaryWithObject:@"Couldn't get permission to authenticate." forKey:NSLocalizedDescriptionKey]];
++		return NO;
++	}
++	{
+ 		char uidgid[42];
+-		snprintf(uidgid, sizeof(uidgid), "%d:%d",
+-				 dstSB.st_uid, dstSB.st_gid);
+-		
+-		const char* executables[] = {
+-			"/bin/rm",
+-			"/bin/mv",
+-			"/bin/mv",
+-			"/bin/rm",
+-			NULL,  // pause here and do some housekeeping before
+-			// continuing
+-			"/usr/sbin/chown",
+-			NULL   // stop here for real
+-		};
+-		
+-		// 4 is the maximum number of arguments to any command,
+-		// including the NULL that signals the end of an argument
+-		// list.
+-		const char* const argumentLists[][4] = {
+-			{ "-rf", tmpPath, NULL }, // make room for the temporary file... this is kinda unsafe; should probably do something better.
+-			{ "-f", dstPath, tmpPath, NULL },  // mv
+-			{ "-f", srcPath, dstPath, NULL },  // mv
+-			{ "-rf", tmpPath, NULL },  // rm
+-			{ NULL },  // pause
+-			{ "-R", uidgid, dstPath, NULL },  // chown
+-			{ NULL }  // stop
+-		};
+-		
+-		// Process the commands up until the first NULL
+-		unsigned int commandIndex = 0;
+-		for (; executables[commandIndex] != NULL; ++commandIndex) {
+-			if (res)
+-				res = AuthorizationExecuteWithPrivilegesAndWait(auth, executables[commandIndex], kAuthorizationFlagDefaults, argumentLists[commandIndex]);
++		const char *rm1[] = { "-rf", newP, NULL };
++		const char *ditto[] = { srcPath, newP, NULL };
++		const char *mvOld[] = { "-f", dstPath, oldP, NULL };
++		const char *mvNew[] = { "-f", newP, dstPath, NULL };
++		const char *mvBack[] = { "-f", oldP, dstPath, NULL };
++		const char *rm2[] = { "-rf", oldP, NULL };
++		const char *chown_[] = { "-R", uidgid, dstPath, NULL };
++		snprintf(uidgid, sizeof(uidgid), "%d:%d", dstSB.st_uid, dstSB.st_gid);
++		NSLog(@"Sparkle: installing as root: %@ -> %@", src, dst);
++		res = AuthorizationExecuteWithPrivilegesAndWait(auth, "/bin/rm", kAuthorizationFlagDefaults, rm1)
++		   && AuthorizationExecuteWithPrivilegesAndWait(auth, "/usr/bin/ditto", kAuthorizationFlagDefaults, ditto)
++		   && AuthorizationExecuteWithPrivilegesAndWait(auth, "/bin/mv", kAuthorizationFlagDefaults, mvOld);
++		if (res)
++		{
++			if (!AuthorizationExecuteWithPrivilegesAndWait(auth, "/bin/mv", kAuthorizationFlagDefaults, mvNew))
++			{
++				AuthorizationExecuteWithPrivilegesAndWait(auth, "/bin/mv", kAuthorizationFlagDefaults, mvBack);
++				res = NO;
++			}
+ 		}
+-		
+-		// If the currently-running application is trusted, the new
+-		// version should be trusted as well.  Remove it from the
+-		// quarantine to avoid a delay at launch, and to avoid
+-		// presenting the user with a confusing trust dialog.
+-		//
+-		// This needs to be done after the application is moved to its
+-		// new home with "mv" in case it's moved across filesystems: if
+-		// that happens, "mv" actually performs a copy and may result
+-		// in the application being quarantined.  It also needs to be
+-		// done before "chown" changes ownership, because the ownership
+-		// change will almost certainly make it impossible to change
+-		// attributes to release the files from the quarantine.
+-		if (res) {
++		if (res)
++		{
+ 			[self performSelectorOnMainThread:@selector(releaseFromQuarantine:) withObject:dst waitUntilDone:YES];
++			AuthorizationExecuteWithPrivilegesAndWait(auth, "/usr/sbin/chown", kAuthorizationFlagDefaults, chown_);
++			AuthorizationExecuteWithPrivilegesAndWait(auth, "/bin/rm", kAuthorizationFlagDefaults, rm2);
+ 		}
+-		
+-		// Now move past the NULL we found and continue executing
+-		// commands from the list.
+-		++commandIndex;
+-		
+-		for (; executables[commandIndex] != NULL; ++commandIndex) {
+-			if (res)
+-				res = AuthorizationExecuteWithPrivilegesAndWait(auth, executables[commandIndex], kAuthorizationFlagDefaults, argumentLists[commandIndex]);
+-		}
+-		
+-		AuthorizationFree(auth, 0);
+-		
+-		if (!res)
+-		{
+-			// Something went wrong somewhere along the way, but we're not sure exactly where.
+-			NSString *errorMessage = [NSString stringWithFormat:@"Authenticated file copy from %@ to %@ failed.", src, dst];
+-			if (error != nil)
+-				*error = [NSError errorWithDomain:SUSparkleErrorDomain code:SUAuthenticationFailure userInfo:[NSDictionary dictionaryWithObject:errorMessage forKey:NSLocalizedDescriptionKey]];
+-		}
++		else
++			AuthorizationExecuteWithPrivilegesAndWait(auth, "/bin/rm", kAuthorizationFlagDefaults, rm1);
+ 	}
+-	else
++	AuthorizationFree(auth, 0);
++	if (!res)
+ 	{
++		NSString *errorMessage = [NSString stringWithFormat:@"Authenticated file copy from %@ to %@ failed.", src, dst];
++		NSLog(@"Sparkle: %@", errorMessage);
+ 		if (error != nil)
+-			*error = [NSError errorWithDomain:SUSparkleErrorDomain code:SUAuthenticationFailure userInfo:[NSDictionary dictionaryWithObject:@"Couldn't get permission to authenticate." forKey:NSLocalizedDescriptionKey]];
++			*error = [NSError errorWithDomain:SUSparkleErrorDomain code:SUAuthenticationFailure userInfo:[NSDictionary dictionaryWithObject:errorMessage forKey:NSLocalizedDescriptionKey]];
+ 	}
+ 	return res;
+ }
+-
+ + (void)movePathToTrash:(NSString *)path
+ {
+ 	NSInteger tag = 0;
+@@ -192,70 +181,120 @@
+ 		NSLog(@"Sparkle error: couldn't move %@ to the trash. This is often a sign of a permissions error.", path);
+ }
+ 
++/* ppc: what the new app is called. Normally the host's own name; but a host already renamed by an
++   earlier update ("Lumina (29).app", which stock Sparkle used to leave behind) gets the update's
++   own name ("Lumina.app") back. */
+++ (NSString *)finalNameForUpdate:(NSString *)src host:(NSString *)dst
++{
++	NSString *srcName = [src lastPathComponent], *dstName = [dst lastPathComponent];
++	NSString *srcBase = [srcName stringByDeletingPathExtension], *dstBase = [dstName stringByDeletingPathExtension];
++	if ([[srcName pathExtension] isEqualToString:[dstName pathExtension]] && [dstBase hasPrefix:[srcBase stringByAppendingString:@" ("]])
++		return srcName;
++	return dstName;
++}
++
+ + (BOOL)copyPathWithAuthentication:(NSString *)src overPath:(NSString *)dst temporaryName:(NSString *)tmp error:(NSError **)error
+ {
+-	FSRef srcRef, dstRef, targetRef, movedRef;
+-	OSStatus err;
+-	
+-	err = FSPathMakeRefWithOptions((UInt8 *)[dst fileSystemRepresentation], kFSPathMakeRefDoNotFollowLeafSymlink, &dstRef, NULL);
+-	if (err != noErr)
++	NSFileManager *fm = [NSFileManager defaultManager];
++	NSString *parent = [dst stringByDeletingLastPathComponent];
++	NSString *finalName = [self finalNameForUpdate:src host:dst];
++	NSString *target = [parent stringByAppendingPathComponent:finalName];
++	NSString *newPath = [parent stringByAppendingPathComponent:[NSString stringWithFormat:@".%@.sparkle-new", finalName]];
++	NSString *oldPath = [parent stringByAppendingPathComponent:tmp];
++	NSString *aside = nil;
++	BOOL targetOther = ![target isEqualToString:dst];
++	int rc;
++
++	NSLog(@"Sparkle: install: %@ -> %@ (the app is %@, the old one goes to %@)", src, target, dst, oldPath);
++	if (![fm fileExistsAtPath:dst])
+ 	{
+-		NSString *errorMessage = [NSString stringWithFormat:@"Couldn't copy %@ over %@ because there is no file at %@.", src, dst, dst];
++		NSString *m = [NSString stringWithFormat:@"Couldn't copy %@ over %@ because there is no file at %@.", src, dst, dst];
++		NSLog(@"Sparkle: %@", m);
+ 		if (error != nil)
+-			*error = [NSError errorWithDomain:SUSparkleErrorDomain code:SUFileCopyFailure userInfo:[NSDictionary dictionaryWithObject:errorMessage forKey:NSLocalizedDescriptionKey]];
++			*error = [NSError errorWithDomain:SUSparkleErrorDomain code:SUFileCopyFailure userInfo:[NSDictionary dictionaryWithObject:m forKey:NSLocalizedDescriptionKey]];
+ 		return NO;
+ 	}
+-	
+-	NSString *tmpPath = [[dst stringByDeletingLastPathComponent] stringByAppendingPathComponent:tmp];
+-	
+-	if (0 != access([dst fileSystemRepresentation], W_OK) || 0 != access([[dst stringByDeletingLastPathComponent] fileSystemRepresentation], W_OK))
+-		return [self copyPathWithForcedAuthentication:src toPath:dst temporaryPath:tmpPath error:error];
+-	
+-	err = FSPathMakeRef((UInt8 *)[[dst stringByDeletingLastPathComponent] fileSystemRepresentation], &targetRef, NULL);
+-	if (err == noErr)
+-		err = FSMoveObjectSync(&dstRef, &targetRef, (CFStringRef)tmp, &movedRef, 0);
+-	if (err != noErr)
++	if (0 != access([parent fileSystemRepresentation], W_OK))
+ 	{
++		NSLog(@"Sparkle: %@ isn't writable by this user: asking for a password", parent);
++		if (targetOther)
++			target = dst, finalName = [dst lastPathComponent];        /* keep it simple as root: same name */
++		return [self copyPathWithForcedAuthentication:src toPath:dst newPath:newPath oldPath:oldPath error:error];
++	}
++
++	/* 1. the update goes next to the app, under a hidden name; nothing of the old app is touched */
++	PPCRunTool("/bin/rm", "-rf", [newPath fileSystemRepresentation], NULL);
++	rc = PPCRunTool("/usr/bin/ditto", [src fileSystemRepresentation], [newPath fileSystemRepresentation], NULL);
++	if (rc != 0 || ![[NSBundle bundleWithPath:newPath] objectForInfoDictionaryKey:@"CFBundleVersion"])
++	{
++		NSString *m = [NSString stringWithFormat:@"Couldn't copy %@ to %@ (ditto status %d).", src, newPath, rc];
++		NSLog(@"Sparkle: %@", m);
++		PPCRunTool("/bin/rm", "-rf", [newPath fileSystemRepresentation], NULL);
+ 		if (error != nil)
+-			*error = [NSError errorWithDomain:SUSparkleErrorDomain code:SUFileCopyFailure userInfo:[NSDictionary dictionaryWithObject:[NSString stringWithFormat:@"Couldn't move %@ to %@.", dst, tmpPath] forKey:NSLocalizedDescriptionKey]];
+-		return NO;			
++			*error = [NSError errorWithDomain:SUSparkleErrorDomain code:SUFileCopyFailure userInfo:[NSDictionary dictionaryWithObject:m forKey:NSLocalizedDescriptionKey]];
++		return NO;
+ 	}
+-	err = FSPathMakeRef((UInt8 *)[src fileSystemRepresentation], &srcRef, NULL);
+-	if (err == noErr)
+-		err = FSCopyObjectSync(&srcRef, &targetRef, (CFStringRef)[dst lastPathComponent], NULL, 0);
+-	if (err != noErr)
++
++	/* 2. swap: the old app aside, the new one in; if the second fails the first is undone */
++	if (rename([dst fileSystemRepresentation], [oldPath fileSystemRepresentation]) != 0)
+ 	{
+-		// We better move the old version back to its old location
+-		FSMoveObjectSync(&movedRef, &targetRef, (CFStringRef)[dst lastPathComponent], &movedRef, 0);
++		NSString *m = [NSString stringWithFormat:@"Couldn't move %@ to %@ (%s).", dst, oldPath, strerror(errno)];
++		NSLog(@"Sparkle: %@", m);
++		PPCRunTool("/bin/rm", "-rf", [newPath fileSystemRepresentation], NULL);
+ 		if (error != nil)
+-			*error = [NSError errorWithDomain:SUSparkleErrorDomain code:SUFileCopyFailure userInfo:[NSDictionary dictionaryWithObject:[NSString stringWithFormat:@"Couldn't copy %@ to %@.", src, dst] forKey:NSLocalizedDescriptionKey]];
+-		return NO;			
++			*error = [NSError errorWithDomain:SUSparkleErrorDomain code:SUFileCopyFailure userInfo:[NSDictionary dictionaryWithObject:m forKey:NSLocalizedDescriptionKey]];
++		return NO;
+ 	}
+-	
+-	// Trash the old copy of the app.
++	if (targetOther && [fm fileExistsAtPath:target])       /* another copy already has the name: out of the way */
++	{
++		aside = [target stringByAppendingString:@" (replaced).tmp"];
++		PPCRunTool("/bin/rm", "-rf", [aside fileSystemRepresentation], NULL);
++		if (rename([target fileSystemRepresentation], [aside fileSystemRepresentation]) != 0)
++			aside = nil;
++	}
++	if (rename([newPath fileSystemRepresentation], [target fileSystemRepresentation]) != 0)
++	{
++		NSString *m = [NSString stringWithFormat:@"Couldn't move the new %@ into place (%s).", target, strerror(errno)];
++		NSLog(@"Sparkle: %@", m);
++		if (aside)
++			rename([aside fileSystemRepresentation], [target fileSystemRepresentation]);
++		rename([oldPath fileSystemRepresentation], [dst fileSystemRepresentation]);      /* the old app back */
++		PPCRunTool("/bin/rm", "-rf", [newPath fileSystemRepresentation], NULL);
++		if (error != nil)
++			*error = [NSError errorWithDomain:SUSparkleErrorDomain code:SUFileCopyFailure userInfo:[NSDictionary dictionaryWithObject:m forKey:NSLocalizedDescriptionKey]];
++		return NO;
++	}
++	NSLog(@"Sparkle: installed %@ (version %@)", target, [[NSDictionary dictionaryWithContentsOfFile:[target stringByAppendingPathComponent:@"Contents/Info.plist"]] objectForKey:@"CFBundleVersion"]);
++
++	/* 3. the old app to the Trash; where that can't be done it is deleted, so no "Name (29)" is left */
++	{
++		FSRef oldRef;
++		BOOL trashed = NO;
++		if (FSPathMakeRef((UInt8 *)[oldPath fileSystemRepresentation], &oldRef, NULL) == noErr)
++		{
+ #if MAC_OS_X_VERSION_MAX_ALLOWED > MAC_OS_X_VERSION_10_4
+-	if (FSMoveObjectToTrashSync == NULL)
+-		[self performSelectorOnMainThread:@selector(movePathToTrash:) withObject:tmpPath waitUntilDone:YES];
+-	else if (noErr != FSMoveObjectToTrashSync(&movedRef, NULL, 0))
+-		NSLog(@"Sparkle error: couldn't move %@ to the trash. This is often a sign of a permissions error.", tmpPath);
+-#else
+-	[self performSelectorOnMainThread:@selector(movePathToTrash:) withObject:tmpPath waitUntilDone:YES];
++			if (FSMoveObjectToTrashSync != NULL)
++				trashed = noErr == FSMoveObjectToTrashSync(&oldRef, NULL, 0);
++			else
+ #endif
+-	
+-	// If the currently-running application is trusted, the new
+-	// version should be trusted as well.  Remove it from the
+-	// quarantine to avoid a delay at launch, and to avoid
+-	// presenting the user with a confusing trust dialog.
+-	//
+-	// This needs to be done after the application is moved to its
+-	// new home in case it's moved across filesystems: if that
+-	// happens, the move is actually a copy, and it may result
+-	// in the application being quarantined.
+-	[self performSelectorOnMainThread:@selector(releaseFromQuarantine:) withObject:dst waitUntilDone:YES];
+-	
++			{
++				[self performSelectorOnMainThread:@selector(movePathToTrash:) withObject:oldPath waitUntilDone:YES];
++				trashed = ![fm fileExistsAtPath:oldPath];
++			}
++		}
++		if (!trashed && [fm fileExistsAtPath:oldPath])
++		{
++			NSLog(@"Sparkle: couldn't move %@ to the Trash; deleting it", oldPath);
++			PPCRunTool("/bin/rm", "-rf", [oldPath fileSystemRepresentation], NULL);
++		}
++	}
++	if (aside)
++		PPCRunTool("/bin/rm", "-rf", [aside fileSystemRepresentation], NULL);
++
++	[self performSelectorOnMainThread:@selector(releaseFromQuarantine:) withObject:target waitUntilDone:YES];
++	[SUInstaller setInstalledPath:target];
+ 	return YES;
+ }
+-
+ @end
+ 
+ #import <dlfcn.h>
