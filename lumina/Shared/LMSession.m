@@ -286,7 +286,7 @@
         if ([[res objectForKey:@"provides"] rangeOfString:@"server"].location == NSNotFound ||
             ![[res objectForKey:@"owned"] intValue] || ![tok isKindOfClass:[NSString class]])
             continue;
-        /* pass 0: plain http to LAN addresses; pass 1: the https URIs (remote, PowerGuard) */
+        /* pass 0: plain http to LAN addresses; pass 1: the https URIs (remote) */
         for (pass = 0; pass < 2; pass++) {
             NSEnumerator *ce = [conns objectEnumerator];
             NSDictionary *c;
@@ -384,7 +384,7 @@
         [self performSelectorOnMainThread:@selector(tellReady) withObject:nil waitUntilDone:NO];
     }
     else
-        [self fail:@"Your Plex Media Server didn't answer. Is it running, and is this Mac on its network (or on PowerGuard)?" signIn:NO];
+        [self fail:@"Your Plex Media Server didn't answer. Is it running, and is this Mac on its network? If you linked the wrong Plex account, sign in again." signIn:NO];
     [pool release];
 }
 

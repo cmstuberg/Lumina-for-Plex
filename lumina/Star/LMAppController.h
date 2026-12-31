@@ -39,7 +39,11 @@
     NSMutableArray *arrKeys;        /* Arrange Home: the shelves' keys in the user's order */
     NSMutableDictionary *arrTitles; /* ... and their titles */
     NSMutableSet *arrHidden;        /* ... and the hidden ones */
-    NSString     *arrSel;           /* the shelf being moved */        /* photos full screen and slideshows (slice 6) */   /* Plex HTPC's two-pane Settings */
+    NSString     *arrSel;           /* the shelf being moved */
+    NSTimer      *benchTimer;       /* Graphics Test (Settings > Advanced): the frame-time test of Home */
+    NSMutableArray *benchLines;
+    int           benchPhase, benchTick, benchN;
+    double        benchLast, benchT0, benchCpu0, benchDt[400];        /* photos full screen and slideshows (slice 6) */   /* Plex HTPC's two-pane Settings */
     id            searchView;       /* made the first time Search is chosen (LMSearchView or LMDeskSearch) */
     id            choice;           /* the choice page (Options, More): LMChoiceView (HTPC) or LMDeskChoice */
     NSDictionary *choiceFor;        /* the rail item or library the page is about */

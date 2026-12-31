@@ -19,6 +19,8 @@
 #import "LMScreenSaverView.h"
 #include <sys/sysctl.h>
 #import "LMPlayback.h"
+#import "LMGPU.h"
+#include <sys/resource.h>
 #import "LMInput.h"
 #import "LMArt.h"
 
@@ -126,6 +128,8 @@ static NSDictionary *line(NSString *text, double size, BOOL bold, BOOL dim)
 - (void)arrangeDone;
 - (void)arrangeBack;
 - (void)libArrBack;
+- (void)benchStart;
+- (void)benchNextPhase;
 - (void)libArrStart;
 - (void)arrangeStart;
 - (NSDictionary *)itemForLibrary:(LMEntry *)lib;
@@ -183,6 +187,7 @@ static BOOL windowed(void)
 - (void)applicationDidFinishLaunching:(NSNotification *)n
 {
     NSRect f = [[NSScreen mainScreen] frame];
+    NSLog(@"Lumina: graphics: %@", LMGPUSummary());
     NSRect vis = [[NSScreen mainScreen] visibleFrame];
     if (windowed()) {
         double w = floor(vis.size.width * 2 / 3), h = floor(w * 9 / 16);
@@ -283,7 +288,7 @@ static BOOL windowed(void)
     [self show:[NSArray arrayWithObjects:
                 line(@"Can't reach your Plex Media Server", 56, YES, NO),
                 line(why ? why : @"", 30, NO, YES),
-                line(@"Return tries again  ·  Esc quits", 30, NO, YES), nil]];
+                line(@"Return tries again  ·  S signs in with a different Plex account  ·  Esc quits", 30, NO, YES), nil]];
 }
 
 - (void)sessionReady:(LMSession *)s
@@ -300,6 +305,101 @@ static BOOL windowed(void)
     [library release];
     library = [[LMLibrary alloc] initWithSession:session];
     [library loadHomeFor:self selector:@selector(gotHome:)];
+}
+
+/* ---- Graphics Test (Settings > Advanced): how smoothly this Mac draws Home ---- */
+
+#define BENCH_TICKS 180                      /* a phase: 3 s of a 60 Hz timer */
+
+static double benchCPUSeconds(void)
+{
+    struct rusage ru;
+    getrusage(RUSAGE_SELF, &ru);
+    return ru.ru_utime.tv_sec + ru.ru_stime.tv_sec + (ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) / 1e6;
+}
+
+static int benchCompare(const void *a, const void *b)
+{
+    double x = *(const double *)a, y = *(const double *)b;
+    return x < y ? -1 : (x > y ? 1 : 0);
+}
+
+- (void)benchStart
+{
+    if (benchTimer || benchPhase > 0)
+        return;
+    [settingsView setHidden:YES];
+    [screens removeAllObjects];
+    [self bringToFront:homeView];
+    [benchLines release];
+    benchLines = [[NSMutableArray alloc] init];
+    benchPhase = -1;
+    NSLog(@"Lumina: graphics test starts: %@, skin %@", LMGPUSummary(), LMSkinIsDesktop() ? @"Desktop" : @"HTPC");
+    [self performSelector:@selector(benchNextPhase) withObject:nil afterDelay:1.0];
+}
+
+- (void)benchTickFired:(NSTimer *)t
+{
+    double now = CACurrentMediaTime();
+    if (benchLast > 0 && benchN < 400)
+        benchDt[benchN++] = now - benchLast;
+    benchLast = now;
+    benchTick++;
+    if (benchPhase == 1) {                                  /* Home: one row at a time, down and back up */
+        if (benchTick % 12 == 0)
+            [homeView performAction:benchTick < BENCH_TICKS / 2 ? LMActDown : LMActUp];
+    } else if (benchPhase == 2) {                           /* Desktop: a steady scroll, as the scroll bar gives; HTPC: along a shelf */
+        if (LMSkinIsDesktop())
+            [(LMDeskHome *)homeView scrollBy:benchTick < BENCH_TICKS / 2 ? 14 : -14];
+        else if (benchTick % 9 == 0)
+            [homeView performAction:benchTick < BENCH_TICKS / 2 ? LMActRight : LMActLeft];
+    }
+    if (benchTick >= BENCH_TICKS) {
+        double sorted[400], sum = 0, wall = benchLast - benchT0, cpu = benchCPUSeconds() - benchCpu0;
+        int i, over = 0;
+        NSString *names[3] = { @"Idle", @"Between shelves", LMSkinIsDesktop() ? @"Steady scroll" : @"Along a shelf" };
+        [benchTimer invalidate];
+        benchTimer = nil;
+        memcpy(sorted, benchDt, sizeof(double) * benchN);
+        qsort(sorted, benchN, sizeof(double), benchCompare);
+        for (i = 0; i < benchN; i++) {
+            sum += sorted[i];
+            if (sorted[i] > 0.0334)
+                over++;
+        }
+        {
+            NSString *line = [NSString stringWithFormat:@"%@: %.0f fps, slowest %.0f ms, %d slow, %.0f%% CPU",
+                              names[benchPhase], wall > 0 ? benchN / wall : 0, benchN ? sorted[benchN - 1] * 1000 : 0, over, wall > 0 ? 100 * cpu / wall : 0];
+            NSLog(@"Lumina: bench %d: %@ (average %.1f ms, 95%% under %.1f ms)", benchPhase, line,
+                  benchN ? sum / benchN * 1000 : 0, benchN ? sorted[(int)(benchN * 0.95)] * 1000 : 0);
+            [benchLines addObject:line];
+        }
+        [self performSelector:@selector(benchNextPhase) withObject:nil afterDelay:0.6];
+    }
+}
+
+- (void)benchNextPhase
+{
+    benchPhase++;
+    if (benchPhase >= 3) {
+        [[self choicePage] showTitle:@"Graphics Test" subtitle:LMGPUSummary()
+                             choices:[benchLines arrayByAddingObject:@"Done"] focus:(int)[benchLines count]
+                              target:self chose:@selector(benchDone:) cancelled:@selector(benchDone:)];
+        NSLog(@"Lumina: graphics test done");
+        benchPhase = 0;
+        return;
+    }
+    benchTick = benchN = 0;
+    benchLast = 0;
+    benchT0 = CACurrentMediaTime();
+    benchCpu0 = benchCPUSeconds();
+    benchTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 / 60 target:self selector:@selector(benchTickFired:) userInfo:nil repeats:YES];
+}
+
+- (void)benchDone:(id)n
+{
+    [choice setHidden:YES];
+    [window makeFirstResponder:front];
 }
 
 /* ---- Arrange Home: the user's order of the shelves, and shelves they hid (user, 2026-12-29) ---- */
@@ -1149,6 +1249,7 @@ static NSArray *settingRows(void)
             [NSArray arrayWithObjects:@"LMQuality", @"Quality", [NSArray array], nil],
             [NSArray arrayWithObjects:@"LMFrameRate", @"Frame Rate", [NSArray arrayWithObjects:@"30", @"Original", nil], nil],
             [NSArray arrayWithObjects:@"LMRefreshMatch", @"Match Display Refresh Rate", [NSArray arrayWithObjects:@"Off", @"On", nil], nil],
+            [NSArray arrayWithObjects:@"LMVideoOutput", @"Video Output", [NSArray arrayWithObjects:@"Auto", @"Compatible", nil], nil],
             [NSArray arrayWithObjects:@"LMSubtitleSize", @"Subtitle Size", [NSArray array], nil],
             [NSArray arrayWithObjects:@"LMCinemaTrailers", @"Cinema Trailers before Movies", [NSArray arrayWithObjects:@"Off", @"1", @"2", @"3", nil], nil],
             [NSArray arrayWithObjects:@"LMThemeMusic", @"Theme Music", [NSArray arrayWithObjects:@"On", @"Off", nil], nil],
@@ -1312,14 +1413,17 @@ static NSDictionary *category(NSString *title, NSArray *rows)
         category(@"Video", [NSArray arrayWithObjects:
             [self settingRow:@"LMQuality" note:@"Recommended is what this Mac plays smoothly."],
             [self settingRow:@"LMFrameRate" note:@"60 fps shows (sports, some TV) as 30 fps: half the work for the CPU."],
-            [self settingRow:@"LMRefreshMatch" note:@"Switch the display to a refresh rate that suits the video (TVs and CRTs with more modes)."], nil]),
+            [self settingRow:@"LMRefreshMatch" note:@"Switch the display to a refresh rate that suits the video (TVs and CRTs with more modes)."],
+            [self settingRow:@"LMVideoOutput" note:@"Auto lets the graphics chip do the colour conversion where it can. Compatible converts every picture to RGB on the processor instead: try it if the picture looks wrong (green, garbled) on an older graphics chip. Takes effect on the next video."], nil]),
         category(@"Photos", [NSArray arrayWithObjects:
             [self settingRow:@"LMSlideSeconds" note:@"How long each photo shows in a slideshow (Return starts one in the photo viewer)."],
             [self settingRow:@"LMSlideOrder" note:nil], nil]),
         category(@"Subtitles", [NSArray arrayWithObjects:
             [self settingRow:@"LMSubtitleSize" note:@"Subtitles are drawn into the picture by your server."], nil]),
         category(@"Advanced", [NSArray arrayWithObjects:
-            [self settingRow:@"LMMouseEnabled" note:@"Move the mouse to show the bar; click the scrubber to go there."], nil]),
+            [self settingRow:@"LMMouseEnabled" note:@"Move the mouse to show the bar; click the scrubber to go there."],
+            [NSDictionary dictionaryWithObjectsAndKeys:@"Graphics Test", @"title", @"graphicstest", @"action",
+             @"Moves around Home for about ten seconds and measures how smoothly this Mac's graphics chip draws it. The numbers are shown and written to the log.", @"note", nil], nil]),
         category(@"Notifications", [NSArray arrayWithObjects:
             [self settingRow:@"LMNoticeTo" note:@"Lumina shows a banner (or a line during a video); Growl sends it to Growl or Poke if it is running (otherwise Lumina shows it)."],
             [self settingRow:@"LMNotifyInvite" note:@"A friend invites you to Watch Together."],
@@ -1337,7 +1441,7 @@ static NSDictionary *category(NSString *title, NSArray *rows)
             infoRow(@"Version", [NSString stringWithFormat:@"%@ (%@)", ver ? ver : @"", build ? build : @""]),
             infoRow(@"Platform", [NSString stringWithFormat:@"Mac OS X %@, %s",
                                   [[NSDictionary dictionaryWithContentsOfFile:@"/System/Library/CoreServices/SystemVersion.plist"] objectForKey:@"ProductVersion"], model]),
-            infoRow(@"Renderer", [d stringForKey:@"LMRenderer"] ? [d stringForKey:@"LMRenderer"] : @"OpenGL"),
+            infoRow(@"Graphics", LMGPUSummary()),
             infoRow(@"Server Version", [[session client] serverVersion]), nil]),
         nil];
 }
@@ -1359,6 +1463,10 @@ static NSDictionary *category(NSString *title, NSArray *rows)
     if ([[row objectForKey:@"action"] isEqual:@"arrangelibs"]) {
         [settingsView setHidden:YES];
         [self libArrStart];
+        return;
+    }
+    if ([[row objectForKey:@"action"] isEqual:@"graphicstest"]) {
+        [self benchStart];
         return;
     }
     if ([[row objectForKey:@"action"] isEqual:@"checkupdates"]) {
@@ -2785,6 +2893,8 @@ static NSDictionary *category(NSString *title, NSArray *rows)
             NSLog(@"Lumina: TEST qr written");
         } else
             NSLog(@"Lumina: TEST qr failed");
+    } else if ([s isEqual:@"graphicstest"]) {
+        [self benchStart];
     } else if ([s isEqual:@"arrangelibs"]) {
         [self libArrStart];
     } else if ([s isEqual:@"arrange"]) {            /* Arrange Home's first page (tests) */
@@ -2877,6 +2987,12 @@ static NSDictionary *category(NSString *title, NSArray *rows)
         [NSApp terminate:nil];
     } else if ((k == 36 || k == 76) && failedNoServer) {     /* Return / Enter */
         failedNoServer = NO;
+        [self show:[NSArray arrayWithObjects:line(@"Connecting…", 48, YES, NO), nil]];
+        [session connect];
+    } else if (k == 1 && failedNoServer) {                    /* S: forget this sign-in and ask for a new code (the wrong account) */
+        failedNoServer = NO;
+        NSLog(@"Lumina: signing out from the error screen");
+        [session signOut];
         [self show:[NSArray arrayWithObjects:line(@"Connecting…", 48, YES, NO), nil]];
         [session connect];
     }

@@ -20,6 +20,12 @@ and photos, the Plex online features, and Watch Together with friends on any oth
   Volume Boost for quiet mixes, and a resume point shared with your other Plex apps.
   Optional: match the display's refresh rate, AC3 passthrough to a receiver (alpha), cinema
   trailers before movies, theme music.
+- **Older graphics chips:** Lumina finds out at launch what the Mac's graphics chip can do (Settings >
+  About > Graphics). Chips with fragment programs (GeForce FX/6/7, Radeon 9500 and later) turn the decoder's
+  picture into colour themselves; older ones (Radeon 7500-9200, GeForce 2 MX/4) get it converted to RGB
+  by the processor with AltiVec, in small cache-sized bands, so a 1 GHz TiBook plays 480p smoothly.
+  Settings > Video > Video Output forces that path, and Settings > Advanced > Graphics Test measures how
+  smoothly Home draws.
 - **Plex online:** Watchlist, Discover, Trending, friends' Activity, free Live TV channels,
   Share (a QR code and short link, send to friends, post to your activity), Report Issue,
   and **Watch Together**: start or join a room and play in step with friends on any Plex

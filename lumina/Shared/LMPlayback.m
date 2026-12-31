@@ -1,4 +1,5 @@
 #import "LMPlayback.h"
+#import "LMGPU.h"
 #import "LMLibrary.h"
 #include <CommonCrypto/CommonCryptor.h>
 #include <sys/sysctl.h>
@@ -49,7 +50,7 @@ NSArray *LMQualityChoices(void)
 /* From the slice 0 benchmarks (lumina/bench/results): a G5 plays 1080p; a dual G4
    (Cube 2x1.3) 540p with the loop filter on; 1.5-1.67 GHz single G4s 540p, 30 fps TV
    needing the filter skipped; a 1 GHz G4 480p. */
-NSDictionary *LMRecommendedQuality(void)
+static NSDictionary *cpuRecommendedQuality(void)
 {
     int ncpu = 1, mhz = 0;
     unsigned long long hz64 = 0;
@@ -75,6 +76,26 @@ NSDictionary *LMRecommendedQuality(void)
     if (mhz >= 900)
         return qual(@"480p, 1.5 Mbps", 854, 480, 1500, 2);
     return qual(@"360p, 1 Mbps", 640, 360, 1000, 2);
+}
+
+/* the CPU's suggestion, held to what the graphics chip takes (LMGPU): tier C (Rage 128 class) gets 480p at most,
+   a chip with small textures nothing its textures can't hold */
+NSDictionary *LMRecommendedQuality(void)
+{
+    NSDictionary *q = cpuRecommendedQuality();
+    int cap = LMGPUProbe()->maxVideoHeight, h = [[q objectForKey:@"h"] intValue], kbps = [[q objectForKey:@"kbps"] intValue];
+    if (cap > 0 && h > cap) {
+        NSEnumerator *e = [LMQualityChoices() objectEnumerator];
+        NSDictionary *c, *pick = nil;
+        while ((c = [e nextObject]))
+            if ([[c objectForKey:@"h"] intValue] <= cap && [[c objectForKey:@"kbps"] intValue] <= kbps) {
+                pick = c;
+                break;
+            }
+        if (pick)
+            return pick;
+    }
+    return q;
 }
 
 BOOL LMPassthroughOn(void)

@@ -19,8 +19,10 @@ static volatile double lastPong;
 
 static NSString *sharedLogDir(void)
 {
-    NSString *d = @"/Users/Shared/Lumina-handtest";
+    NSString *d = @"/Users/Shared/Lumina-handtest", *here = [[[NSBundle mainBundle] bundlePath] stringByDeletingLastPathComponent];
     BOOL isDir = NO;
+    if ([[here lastPathComponent] isEqualToString:@"Lumina-handtest"])    /* run from a hand-test folder anywhere (a Desktop, a stick) */
+        d = here;
     if (![[NSFileManager defaultManager] fileExistsAtPath:d isDirectory:&isDir] || !isDir)
         return nil;
     d = [d stringByAppendingPathComponent:@"logs"];

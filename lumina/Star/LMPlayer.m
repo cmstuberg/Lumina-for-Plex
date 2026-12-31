@@ -5,6 +5,7 @@
 #import "LMDraw.h"
 #import "LMTogether.h"
 #import "LMDeskStyle.h"
+#import "LMYUV.h"
 #import <OpenGL/gl.h>
 #import <OpenGL/glext.h>
 #import <OpenGL/OpenGL.h>
@@ -57,7 +58,9 @@ static const char *fp601 =
     int texW, texH, useFP, ready, needsDraw, hd;
     double aspect;
     AVFrame *current;
-    uint8_t *packed;
+    uint8_t *packed;                 /* tier B: one band of the picture as ARGB (see -upload:) */
+    int selfCheck;                   /* frames still to read back and check (LMGLSelfCheck) */
+    int packPitch;                   /* its row length in bytes (a multiple of 16) */
     lm_engine *engine;
     NSLock *engineLock;
     LMPlayer *owner;
@@ -90,23 +93,7 @@ static CVReturn linkCallback(CVDisplayLinkRef l, const CVTimeStamp *now, const C
     return kCVReturnSuccess;
 }
 
-/* 4:2:0 planar -> 2vuy (Cb Y0 Cr Y1) for the YCbCr texture path */
-static void pack422(const AVFrame *f, uint8_t *dst, int w, int h)
-{
-    int x, y, w2 = (w + 1) & ~1;
-    for (y = 0; y < h; y++) {
-        const uint8_t *Y = f->data[0] + y * f->linesize[0];
-        const uint8_t *U = f->data[1] + (y / 2) * f->linesize[1];
-        const uint8_t *V = f->data[2] + (y / 2) * f->linesize[2];
-        uint8_t *d = dst + y * w2 * 2;
-        for (x = 0; x < w2; x += 2) {
-            *d++ = U[x / 2];
-            *d++ = Y[x];
-            *d++ = V[x / 2];
-            *d++ = Y[x + 1 < w ? x + 1 : x];
-        }
-    }
-}
+#define LM_BAND 16           /* rows per band in the tier-B conversion (even: the chroma rows are half as many) */
 
 @implementation LMVideoView
 
@@ -187,13 +174,17 @@ static void pack422(const AVFrame *f, uint8_t *dst, int w, int h)
     GLint one = 1;
     const char *ext = (const char *)glGetString(GL_EXTENSIONS);
     [[self openGLContext] setValues:&one forParameter:NSOpenGLCPSwapInterval];
-    useFP = ext && strstr(ext, "GL_ARB_fragment_program") && ![[NSUserDefaults standardUserDefaults] boolForKey:@"LMForceYCbCr"];
+    useFP = ext && strstr(ext, "GL_ARB_fragment_program") && ![[NSUserDefaults standardUserDefaults] boolForKey:@"LMForceYCbCr"]
+            && ![[[NSUserDefaults standardUserDefaults] stringForKey:@"LMVideoOutput"] isEqual:@"Compatible"];
     [[NSUserDefaults standardUserDefaults] setObject:[NSString stringWithFormat:@"OpenGL, %s", glGetString(GL_RENDERER)] forKey:@"LMRenderer"];
     NSLog(@"Lumina: video on %s (%s), %s", glGetString(GL_RENDERER), glGetString(GL_VERSION),
-          useFP ? "fragment program" : "YCbCr textures");
+          useFP ? "fragment program" : "RGB textures, converted by the processor");
     glDisable(GL_DEPTH_TEST);
     glClearColor(0, 0, 0, 1);
     engineLock = [[NSLock alloc] init];
+    /* the processor-converted path (tier B) reads its first frame back from the GPU and compares it with the exact C
+       conversion, once per video, and says so in the log (LMGLSelfCheck YES: the first three frames) */
+    selfCheck = [[NSUserDefaults standardUserDefaults] boolForKey:@"LMGLSelfCheck"] ? 3 : 1;
     needsDraw = 1;
     CVDisplayLinkCreateWithActiveCGDisplays(&link);
     CVDisplayLinkSetOutputCallback(link, linkCallback, self);
@@ -253,9 +244,10 @@ static void pack422(const AVFrame *f, uint8_t *dst, int w, int h)
         glBindTexture(GL_TEXTURE_RECTANGLE_EXT, tex[0]);
         glTexParameteri(GL_TEXTURE_RECTANGLE_EXT, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         glTexParameteri(GL_TEXTURE_RECTANGLE_EXT, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexImage2D(GL_TEXTURE_RECTANGLE_EXT, 0, GL_RGB8, (texW + 1) & ~1, texH, 0,
-                     GL_YCBCR_422_APPLE, GL_UNSIGNED_SHORT_8_8_REV_APPLE, NULL);
-        packed = malloc(((texW + 1) & ~1) * 2 * texH);
+        /* tier B: an ordinary RGBA texture; the processor converts each band (LMYUV, AltiVec) */
+        packPitch = (texW * 4 + 15) & ~15;
+        glTexImage2D(GL_TEXTURE_RECTANGLE_EXT, 0, GL_RGBA8, texW, texH, 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, NULL);
+        packed = malloc(packPitch * LM_BAND + 16);
     }
     ready = 1;
 }
@@ -288,10 +280,40 @@ static void pack422(const AVFrame *f, uint8_t *dst, int w, int h)
         }
         glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
     } else {
-        pack422(f, packed, texW, texH);
+        /* tier B: the processor converts the planar picture to RGB (AltiVec, LMYUV), in bands of LM_BAND rows into one
+           small buffer that stays in the CPU's cache, each band uploaded as it's made. (YCbCr textures were tried
+           first: drawing a freshly uploaded one makes the 10.5 drivers convert it on the CPU, 17 ms a 540p frame on a
+           GeForce 6200 and 60 ms on a Radeon 9000; lumina/gpu/uploadbench.c.) */
+        int y0;
         glBindTexture(GL_TEXTURE_RECTANGLE_EXT, tex[0]);
-        glTexSubImage2D(GL_TEXTURE_RECTANGLE_EXT, 0, 0, 0, (texW + 1) & ~1, texH,
-                        GL_YCBCR_422_APPLE, GL_UNSIGNED_SHORT_8_8_REV_APPLE, packed);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, packPitch / 4);
+        for (y0 = 0; y0 < texH; y0 += LM_BAND) {
+            int n = texH - y0 < LM_BAND ? texH - y0 : LM_BAND;
+            lm_yuv420_argb(f->data[0] + y0 * f->linesize[0], f->linesize[0],
+                           f->data[1] + (y0 / 2) * f->linesize[1], f->linesize[1],
+                           f->data[2] + (y0 / 2) * f->linesize[2], f->linesize[2],
+                           packed, packPitch, texW, n, hd);
+            glTexSubImage2D(GL_TEXTURE_RECTANGLE_EXT, 0, 0, y0, texW, n, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, packed);
+        }
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        if (selfCheck > 0) {            /* defaults write ... LMGLSelfCheck YES: the first frames are read back from the GPU and compared */
+            uint8_t *back = malloc(packPitch * texH + 16), *ref = malloc(packPitch * texH + 16);
+            int bad = 0, r, c, worst = 0;
+            selfCheck--;
+            glPixelStorei(GL_PACK_ROW_LENGTH, packPitch / 4);
+            glGetTexImage(GL_TEXTURE_RECTANGLE_EXT, 0, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, back);
+            glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+            lm_yuv420_argb_c(f->data[0], f->linesize[0], f->data[1], f->linesize[1], f->data[2], f->linesize[2], ref, packPitch, texW, texH, hd);
+            for (r = 0; r < texH; r++)
+                for (c = 0; c < texW * 4; c++) {
+                    int d = abs(back[r * packPitch + c] - ref[r * packPitch + c]);
+                    if (d > worst) worst = d;
+                    if (d > 2) { bad++; break; }
+                }
+            NSLog(@"Lumina: tier B self-check: %dx%d, %d of %d rows differ from the CPU reference (worst %d) (%s)", texW, texH, bad, texH, worst, bad ? "MISMATCH" : "OK");
+            free(back);
+            free(ref);
+        }
     }
 }
 

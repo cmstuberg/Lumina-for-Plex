@@ -6,7 +6,7 @@
 # Slice 1: full screen, the splash, Plex sign-in. Lumina's code is its own copy of
 # Sonora's (see ../COPIED-FROM-SONORA.md); nothing is shared with Sonora at build time.
 PRODUCT := Lumina
-SRCS    := main.m LMAppController.m LMHomeView.m LMSidebar.m LMChoiceView.m LMSearchView.m LMSettingsView.m LMPhotoView.m LMUserView.m LMScreenSaverView.m LMGridView.m LMDetailView.m LMPlayer.m LMEngine.c LMDraw.m LMInput.m LMSession.m LMArt.m LMLibrary.m LMPlayback.m LMTextEntryView.m LMTogether.m LMNotice.m LMDesk.m LMDeskStyle.m LMDeskNav.m LMDeskHome.m LMDeskMenu.m LMDeskGrid.m LMDeskDetail.m LMDeskSearch.m LMDeskSettings.m LMDeskChoice.m LMDeskEntry.m LMDeskUser.m LMDeskPhoto.m qrcodegen.c
+SRCS    := main.m LMAppController.m LMHomeView.m LMSidebar.m LMChoiceView.m LMSearchView.m LMSettingsView.m LMPhotoView.m LMUserView.m LMScreenSaverView.m LMGridView.m LMDetailView.m LMPlayer.m LMEngine.c LMYUV.c LMDraw.m LMInput.m LMSession.m LMArt.m LMLibrary.m LMPlayback.m LMGPU.m LMTextEntryView.m LMTogether.m LMNotice.m LMDesk.m LMDeskStyle.m LMDeskNav.m LMDeskHome.m LMDeskMenu.m LMDeskGrid.m LMDeskDetail.m LMDeskSearch.m LMDeskSettings.m LMDeskChoice.m LMDeskEntry.m LMDeskUser.m LMDeskPhoto.m qrcodegen.c
 CPUS    := g4 g5
 SDK     := /Developer/SDKs/MacOSX10.5.sdk
 MIN_OS  := 10.5
