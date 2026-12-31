@@ -6,6 +6,23 @@
     <description>Lumina updates</description>
     <language>en</language>
     <item>
+      <title>Lumina 1.2.1</title>
+      <pubDate>Thu, 31 Dec 2026 21:05:32 GMT</pubDate>
+      <sparkle:minimumSystemVersion>10.5.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+<h2>Lumina for Plex 1.2.1</h2>
+<p>Fixes updating itself, for real this time.</p>
+<ul>
+<li>Lumina quit in the middle of an update: it hides its own window while Sparkle's dialogs are up, so when Sparkle closed its "Updating" window to start the install, no window was left and the app exited, cutting the install off and leaving the old version (and a hidden ".Lumina.app.sparkle-new" copy beside it). Lumina now stays open for the whole update and Sparkle restarts it when the install is done.</li>
+</ul>
+<p>If you are on 1.0, 1.1, 1.1.1 or 1.2, Settings &gt; Updates cannot install this one (the fault is in the version you are running): download Lumina-1.2.1.zip from the release page and replace the app by hand, and delete a leftover ".Lumina.app.sparkle-new" in the folder where Lumina lives. Updates after that install normally.</p>
+      ]]></description>
+      <enclosure url="https://github.com/cmstuberg/Lumina-for-Plex/releases/download/v1.2.1/Lumina-1.2.1.zip"
+                 sparkle:version="33" sparkle:shortVersionString="1.2.1"
+                 type="application/octet-stream"
+                 sparkle:edSignature="emEc9sP6yPcHVZRusD6RS2O7VALtuTRuDE6JG9rVBnsydLwHPquC/guUbFSRCPgMTGfiGpldQqTdZQOW6LYKDg==" length="17117125" />
+    </item>
+    <item>
       <title>Lumina 1.2</title>
       <pubDate>Thu, 31 Dec 2026 20:13:08 GMT</pubDate>
       <sparkle:minimumSystemVersion>10.5.0</sparkle:minimumSystemVersion>
