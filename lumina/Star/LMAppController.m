@@ -181,6 +181,12 @@ static BOOL windowed(void)
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)a
 {
+    /* Not while an update is going: Lumina's own window is hidden for Sparkle's dialogs, so when Sparkle closes its
+       "Updating" window just after it starts the install on a background thread, no window is left and the app
+       would quit in the middle of the install (leaving the old app and a stray copy; found 2026-12-31). Sparkle
+       quits the app itself when the install is done. */
+    if (updateSessionOpen || [[SUUpdater sharedUpdater] updateInProgress])
+        return NO;
     return YES;
 }
 
@@ -2881,6 +2887,26 @@ static NSDictionary *category(NSString *title, NSArray *rows)
         [self startNotices];
         [[SUUpdater sharedUpdater] setDelegate:self];
         [self checkForUpdatesWithUI];
+    } else if ([s hasPrefix:@"clickbutton:"]) {  /* clickbutton:Some_title: click the button with that title in any open window (tests: Sparkle's dialogs) */
+        NSString *want = [[s substringFromIndex:12] stringByReplacingOccurrencesOfString:@"_" withString:@" "];
+        NSEnumerator *we = [[NSApp windows] objectEnumerator];
+        NSWindow *w;
+        BOOL done = NO;
+        while (!done && (w = [we nextObject])) {
+            NSMutableArray *todo = [NSMutableArray arrayWithObject:[w contentView]];
+            while ([todo count] && !done) {
+                NSView *v = [todo lastObject];
+                [todo removeLastObject];
+                if ([v isKindOfClass:[NSButton class]] && [[(NSButton *)v title] caseInsensitiveCompare:want] == NSOrderedSame && [(NSButton *)v isEnabled]) {
+                    NSLog(@"Lumina: TEST clicking \"%@\" in a %@ window", [(NSButton *)v title], [w title]);
+                    [(NSButton *)v performClick:nil];
+                    done = YES;
+                } else
+                    [todo addObjectsFromArray:[v subviews]];
+            }
+        }
+        if (!done)
+            NSLog(@"Lumina: TEST clickbutton: no button \"%@\" in %u windows", want, (unsigned)[[NSApp windows] count]);
     } else if ([s hasPrefix:@"share:"]) {       /* share:KEY: the Share page for that item (tests) */
         [NSThread detachNewThreadSelector:@selector(testShareThread:) toTarget:self withObject:[s substringFromIndex:6]];
     } else if ([s hasPrefix:@"qr:"]) {          /* qr:TEXT: LMQRImage as a PNG in the log folder (tests) */
