@@ -6,6 +6,26 @@
     <description>Lumina updates</description>
     <language>en</language>
     <item>
+      <title>Lumina 1.2</title>
+      <pubDate>Thu, 31 Dec 2026 20:13:08 GMT</pubDate>
+      <sparkle:minimumSystemVersion>10.5.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+<h2>Lumina for Plex 1.2</h2>
+<p>Better support for older graphics chips, and some fixes.</p>
+<ul>
+<li>Lumina now checks what the graphics chip can do at launch (Settings &gt; About &gt; Graphics shows it). Chips without fragment programs, such as the Radeon 9000 in a TiBook or a GeForce 4 MX, get their pictures converted to RGB by the processor (AltiVec, in small bands that stay in cache) instead of through YCbCr textures, which Mac OS X 10.5's drivers convert slowly on the processor: a 540p frame went from 60 ms to about 10 ms on a TiBook.</li>
+<li>Settings &gt; Video &gt; Video Output (Auto or Compatible) forces that path; Settings &gt; Advanced &gt; Graphics Test measures frame times on Home and shows them on screen.</li>
+<li>The recommended quality is held to what the graphics chip can take.</li>
+<li>If the first sign-in used the wrong Plex account, the "Can't reach your Plex Media Server" screen now offers S to sign in with a different account.</li>
+<li>The error text no longer mentions other software.</li>
+</ul>
+      ]]></description>
+      <enclosure url="https://github.com/cmstuberg/Lumina-for-Plex/releases/download/v1.2/Lumina-1.2.zip"
+                 sparkle:version="32" sparkle:shortVersionString="1.2"
+                 type="application/octet-stream"
+                 sparkle:edSignature="FO6Md8IkgwLx6xIGCjPu67KEBXnUF3Y1rEp5MKvOOXG8MuTSm/9slYlim5QcAFf8x1k+gfObrDRAjfS+BwTtAA==" length="17116519" />
+    </item>
+    <item>
       <title>Lumina 1.1.1</title>
       <pubDate>Thu, 31 Dec 2026 03:21:09 GMT</pubDate>
       <sparkle:minimumSystemVersion>10.5.0</sparkle:minimumSystemVersion>
